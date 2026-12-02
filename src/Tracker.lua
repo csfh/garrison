@@ -9,11 +9,13 @@
 -- snapshot = {
 --   now        GetTime() (the clock the bars run on)
 --   stamp      when the game was last read (so a cached reading can be drawn at a later `now`; default: now)
+--   serial     which reading this is (a new number for each reading; default: stamp). Two readings can share a stamp:
+--              GetTime() stands still within a frame, and the game can be read twice in one
 --   zone       a Zones key, or nil (not in a battleground: no bars)
 --   mapID      the map the POIs were read from; nil means "could not tell yet": the POIs are not trusted or seeded
 --   pois       { { id, name, textureIndex, atlas, secondsLeft } }   (secondsLeft: > 0 only when the game gave a time)
 --   widgets    { Widgets.normalize(...) }  in the game's order
---   matchState "engaged" | ... | nil      matchDuration  seconds the match has run, or nil
+--   matchState "engaged" | ... | nil      matchDuration  whole seconds the match has run, or nil
 --   gate       { endsAt, total } | nil    the "battle begins" countdown
 --   flag       { endsAt, total } | nil    the next flag's countdown after a capture (zones with `flagRespawn`)
 --   faction    "alliance" | "horde" | nil  the player's side
@@ -28,7 +30,9 @@
 -- THE SEEDING RULE. The first POI reading after a reset (a loading screen or a /reload) only fills the cache and starts
 -- nothing: a POI already being assaulted then gets a bar with no time ("?"), because the game does not say when the
 -- assault began, and a full-length bar would be wrong. A countdown starts only on a change SEEN between two readings --
--- unless the game itself gives the seconds left, which is then believed at any time.
+-- unless the game itself gives the seconds left, which is then believed at any time (and kept through readings that
+-- give none). See readPois for settling (a change just after the seed is still first sight) and for points that go
+-- missing for a moment. Once the match is over, no capture, flag or NPC-buff countdown is shown.
 
 local _, Garrison = ...
 local Tracker = {}
@@ -39,17 +43,37 @@ local Zones = Garrison.Zones
 
 local MAX_BARS = 14
 local MAX_ITEMS = 24
+local TIMED_GRACE = 2  -- seconds a countdown the game timed stands past its end while the game says nothing more
+local SETTLE = 2       -- seconds after a point is first seen in which a change of its icon still counts as first sight
+local KEEP_MISSING = 3 -- seconds a point can be out of sight and a change still be timed (and it still be drawn)
+
+local RESTART_SLACK = 3 -- seconds the match's start may seem to move later before the clock counts as started over
 
 function Tracker.new(enabled)
-    return setmetatable({ enabled = enabled or {}, objects = {}, order = {}, seeded = false, lastStamp = nil }, Tracker)
+    return setmetatable({ enabled = enabled or {}, objects = {}, order = {}, seeded = false, lastSerial = nil,
+        matchStart = nil }, Tracker)
 end
 
 function Tracker:reset()
-    self.objects, self.order, self.seeded, self.lastStamp = {}, {}, false, nil
+    self.objects, self.order, self.seeded, self.lastSerial, self.matchStart = {}, {}, false, nil, nil
 end
 
+-- When the match began, from one reading of its clock. The game's duration is whole seconds (it rounds down), so a
+-- reading's `stamp - duration` is the start or up to a second after it: the earliest seen is the closest, and it only
+-- ever moves earlier, so the countdowns that hang on it never count up. A start more than a few seconds later than the
+-- one kept means the clock started over (a new round, a new match), and is taken as it is.
+function Tracker:readClock(snap, stamp)
+    if snap.matchState ~= "engaged" or type(snap.matchDuration) ~= "number" then return end
+    local start = stamp - snap.matchDuration
+    if not self.matchStart or start < self.matchStart or start > self.matchStart + RESTART_SLACK then
+        self.matchStart = start
+    end
+end
+
+-- A countdown's text: whole seconds rounded up, so it says 0:00 only when the time is up (and the fill is full). The
+-- thousandth taken off first keeps float noise (12.0000000002) from showing a second too many.
 local function mmss(seconds)
-    seconds = math.max(0, math.floor(seconds + 0.5))
+    seconds = math.max(0, math.ceil(seconds - 1e-3))
     return ("%d:%02d"):format(math.floor(seconds / 60), seconds % 60)
 end
 Tracker.mmss = mmss
@@ -59,53 +83,94 @@ local function opposite(side)
     return nil
 end
 
--- The objectives, from one reading of the POIs. Runs once per reading (stamp).
+-- The objectives, from one reading of the POIs. Runs once per reading (serial).
+--
+-- Besides the seeding rule, each point remembers when it was first seen and since when it has been out of sight:
+--   SETTLING     a change within SETTLE seconds of a point's first sight counts as first sight ("?"), never a full
+--                countdown: the game may still be filling the map in (after a loading screen, or for a point that only
+--                just appeared), and an old assault must not look new.
+--   OUT OF SIGHT a point missing from a reading, or whose icon cannot be read, or every point in a reading that has
+--                none, is out of sight from that reading on. A change seen when it is back began when it went out of
+--                sight (most likely the change itself: the game gives a point a new id with each state), if that was
+--                at most KEEP_MISSING seconds before; after a longer time we cannot tell when, and it is "?". A point
+--                back with its icon unchanged goes on as it was: we still know when that began.
+--   MISSING      a point missing from the readings is drawn as it was for KEEP_MISSING seconds, then hidden, and kept
+--                (hidden) until it is back or the battleground ends.
+--   GAME'S TIME  seconds left from the game are believed at any time, and stand through readings that give none (the
+--                game "may return nothing for long intervals"), until a little past their end; then our own timing
+--                (if we saw the start) or "?" takes over again.
 function Tracker:readPois(def, snap, stamp)
+    local pois = snap.pois or {}
+    if #pois == 0 and next(self.objects) then
+        -- a reading with no points at all, while we know some, says nothing, except that from now on we are blind
+        for _, obj in pairs(self.objects) do obj.lostAt = obj.lostAt or stamp end
+        return
+    end
     local seen, order = {}, {}
-    for _, poi in ipairs(snap.pois or {}) do
+    for _, poi in ipairs(pois) do
         local key = poi.name or ("poi:" .. tostring(poi.id))
         if not seen[key] then
             seen[key] = true
             order[#order + 1] = key
             local obj = self.objects[key]
-            local texture = poi.textureIndex or poi.atlas
+            if obj then obj.hidden = nil end
+            -- the icon: its index, or the atlas of a point that never had an index (an index that cannot be read this
+            -- time is not to be replaced by the atlas: that would look like a change)
+            local texture = poi.textureIndex
+            if texture == nil and not (obj and type(obj.texture) == "number") then texture = poi.atlas end
             local left = type(poi.secondsLeft) == "number" and poi.secondsLeft > 0 and poi.secondsLeft or nil
             if obj and texture == nil and not left then
-                -- the icon could not be read this time (secret): what we knew stands, and nothing counts as a change
+                -- the icon could not be read: what we knew stands, and from now on it is out of sight
+                obj.lostAt = obj.lostAt or stamp
                 obj.id = poi.id or obj.id
             else
+                local lostAt = obj and obj.lostAt
+                if obj then obj.lostAt = nil end
+                -- a time the game gave that is over (and a little): it no longer stands
+                if obj and obj.endsAt and not left and stamp > obj.endsAt + TIMED_GRACE then obj.endsAt = nil end
                 local side, state, kind = Zones.classify(def, poi)
                 -- the game giving a time left says it is being counted down, whatever icon we do or do not know
                 if left and state ~= "assault" then state, kind = "assault", kind or "timed" end
+                -- the game's time still standing, the icon the same: the countdown goes on as it was
+                if obj and not left and texture == obj.texture and obj.endsAt then
+                    side, state, kind = obj.side, obj.state, obj.kind
+                end
                 if not obj then
                     -- first sight of it. Seeding or not, we did not see it change: an assault is already under way.
-                    obj = { name = poi.name or key, unknown = state == "assault" }
+                    obj = { name = poi.name or key, firstSeen = stamp }
                     self.objects[key] = obj
-                elseif obj.texture == nil then
-                    -- the first reading we could read at all (the seed's icon was secret): not a change we saw
-                    obj.unknown = state == "assault"
-                elseif obj.texture ~= texture then
-                    -- a change seen between two readings
-                    obj.startedAt, obj.endsAt, obj.leftMax, obj.unknown = nil, nil, nil, false
-                    if state == "assault" then obj.startedAt = stamp end
+                elseif obj.texture ~= nil and obj.texture ~= texture then
+                    -- a change seen between two readings: now, or when it went out of sight not long before
+                    obj.startedAt, obj.endsAt, obj.leftMax = nil, nil, nil
+                    local at = lostAt or stamp
+                    local blind = lostAt and stamp - lostAt > KEEP_MISSING
+                    if state == "assault" and not blind and at - obj.firstSeen >= SETTLE then obj.startedAt = at end
                 end
+                -- (obj.texture == nil: the first icon we could read at all; we did not see it change, so no start)
                 obj.texture, obj.side, obj.state, obj.kind, obj.id = texture, side, state, kind, poi.id
-                obj.duration = Zones.captureSeconds(def, kind)
                 if state == "assault" then
                     if left then
-                        -- the game's own time: believed at any time. With no length of ours the longest time seen stands in
-                        obj.endsAt, obj.unknown = stamp + left, false
+                        obj.endsAt = stamp + left -- the game's own time
                         obj.leftMax = math.max(obj.leftMax or 0, left)
-                        obj.duration = obj.duration or obj.leftMax
                     end
+                    -- the length for the fill: ours by kind, else the longest time the game gave
+                    obj.duration = Zones.captureSeconds(def, kind) or obj.leftMax
                 else
-                    obj.endsAt, obj.startedAt, obj.leftMax, obj.unknown = nil, nil, nil, false
+                    obj.endsAt, obj.startedAt, obj.leftMax, obj.duration = nil, nil, nil, nil
                 end
             end
         end
     end
-    for key in pairs(self.objects) do
-        if not seen[key] then self.objects[key] = nil end
+    -- the points this reading did not have: out of sight; drawn as they were for a while, in their place, then hidden
+    for key, obj in pairs(self.objects) do
+        if not seen[key] then
+            obj.lostAt = obj.lostAt or stamp
+            if stamp - obj.lostAt >= KEEP_MISSING then obj.hidden = true end
+        end
+    end
+    for i, key in ipairs(self.order) do
+        local obj = self.objects[key]
+        if not seen[key] and obj and not obj.hidden then table.insert(order, math.min(i, #order + 1), key) end
     end
     self.order = order
     self.seeded = true
@@ -125,11 +190,13 @@ local function widgetBar(w)
         return { key = "widget:" .. tostring(w.id), kind = "score", label = "Score", side = "neutral",
             leftFraction = lf, rightFraction = rf, text = ("%d  %d"):format(w.left, w.right) }
     elseif w.kind == "tug" then
-        local f = (w.value - w.min) / (w.max - w.min)
-        f = math.max(0, math.min(1, f))
-        if w.fromRight then f = 1 - f end -- (as Blizzard_UIWidgetTemplateCaptureBar: RightToLeft draws 1 - percent)
-        return { key = "widget:" .. tostring(w.id), kind = "capture", label = "Capture", side = "neutral",
-            leftFraction = f, rightFraction = 1 - f }
+        -- f: the marker's place from the left edge, as Blizzard_UIWidgetTemplateCaptureBar puts it (RightToLeft draws
+        -- 1 - percent). The marker goes towards the side that is winning, and the left end is taken to be the
+        -- Alliance's (unverified: /garrison dump shows the widget), so the Alliance's share is the rest, 1 - f.
+        local f = math.max(0, math.min(1, (w.value - w.min) / (w.max - w.min)))
+        if w.fromRight then f = 1 - f end
+        return { key = "widget:" .. tostring(w.id), kind = "capture", label = w.label or "Capture", side = "neutral",
+            leftFraction = 1 - f, rightFraction = f }
     elseif w.kind == "zones" then
         local bars = {}
         for i, z in ipairs(w.zones) do
@@ -145,9 +212,12 @@ local function widgetBar(w)
         return { key = "widget:" .. tostring(w.id), kind = "score", label = w.text or "Bar", side = "neutral",
             fraction = f, text = ("%d/%d"):format(w.value, w.max) }
     elseif w.kind == "timer" then
+        -- as the game's own header timer: the value clamped to its range, value - min left, the bar from min to max
         local span = w.max - w.min
-        local f = span > 0 and math.max(0, math.min(1, (w.value - w.min) / span)) or 0
-        return { key = "widget:" .. tostring(w.id), kind = "timer", label = w.text or "Timer", side = "neutral", fraction = f }
+        local value = math.max(w.min, math.min(w.max, w.value))
+        local f = span > 0 and (value - w.min) / span or 0
+        return { key = "widget:" .. tostring(w.id), kind = "timer", label = w.text or "Timer", side = "neutral", fraction = f,
+            text = mmss(value - w.min) }
     elseif w.kind == "text" then
         return { key = "widget:" .. tostring(w.id), kind = "score", label = w.label and (w.label .. ": " .. w.text) or w.text,
             side = "neutral" }
@@ -175,13 +245,20 @@ function Tracker:update(snap)
     local want = self.enabled
     local function on(kind) return want[kind] ~= false end
 
-    if snap.mapID and stamp ~= self.lastStamp then
-        self:readPois(def, snap, stamp)
-        self.lastStamp = stamp
-        info.seeded = true
+    -- a reading not seen before (a cached one is drawn again at a later `now`, and read once)
+    local serial = snap.serial or stamp
+    if serial ~= self.lastSerial then
+        self.lastSerial = serial
+        self:readClock(snap, stamp)
+        if snap.mapID then
+            self:readPois(def, snap, stamp)
+            info.seeded = true
+        end
     end
 
     local bars = {}
+    -- the match is over: nothing is being captured any more and nothing respawns (a nil state is not known to be over)
+    local over = snap.matchState == "postround" or snap.matchState == "complete"
 
     -- the gate countdown, and AV's NPC buff
     if snap.gate and on("timer") then
@@ -192,7 +269,7 @@ function Tracker:update(snap)
                 text = mmss(left) }
         end
     end
-    if snap.flag and def.flagRespawn and on("timer") then
+    if snap.flag and def.flagRespawn and on("timer") and not over then
         local left = snap.flag.endsAt - now
         if left > 0 then
             bars[#bars + 1] = { key = "flag", kind = "timer", label = "Flag respawns", side = "neutral",
@@ -200,9 +277,10 @@ function Tracker:update(snap)
                 text = mmss(left) }
         end
     end
+    -- (from the match's start, so it runs on between readings and through one that has no duration)
     local buff = def.npcBuff
-    if buff and on("timer") and snap.matchState == "engaged" and type(snap.matchDuration) == "number" then
-        local left = buff.seconds - snap.matchDuration
+    if buff and on("timer") and snap.matchState == "engaged" and self.matchStart then -- (engaged: never when over)
+        local left = buff.seconds - (now - self.matchStart)
         if left > 0 then
             local text = mmss(left)
             local enemy = opposite(snap.faction)
@@ -219,7 +297,7 @@ function Tracker:update(snap)
     end
 
     -- assaults under way, soonest first
-    if on("capture") then
+    if on("capture") and not over then
         local list = {}
         for _, key in ipairs(self.order) do
             local obj = self.objects[key]

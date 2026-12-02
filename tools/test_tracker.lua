@@ -51,10 +51,10 @@ check(find(bars, "poi:Iceblood Tower") == nil, "a settled POI has no capture bar
 bars = t:update(snap({ now = 110, stamp = 110, pois = { poi("Iceblood Tower", 12) } }))
 b = find(bars, "poi:Iceblood Tower")
 check(b ~= nil and not b.indeterminate, "a POI that turns contested starts a countdown")
-near(b.fraction, 0, "it starts empty"); is(b.text, "5:00", "AV tower: 300 s"); is(b.side, "horde", "assaulted by the Horde")
+near(b.fraction, 0, "it starts empty"); is(b.text, "5:01", "AV tower: 301 s"); is(b.side, "horde", "assaulted by the Horde")
 bars = t:update(snap({ now = 210, pois = { poi("Iceblood Tower", 12) } })) -- same reading, drawn 100 s later
 b = find(bars, "poi:Iceblood Tower")
-near(b.fraction, 100 / 300, "a cached reading drawn later keeps counting"); is(b.text, "3:20", "3:20 left")
+near(b.fraction, 100 / 301, "a cached reading drawn later keeps counting"); is(b.text, "3:21", "3:21 left")
 bars = t:update(snap({ now = 500, pois = { poi("Iceblood Tower", 12) } }))
 b = find(bars, "poi:Iceblood Tower")
 near(b.fraction, 1, "past the end it sits full"); is(b.text, "0:00", "at 0:00")
@@ -66,7 +66,7 @@ t = Tracker.new({})
 t:update(snap({ now = 100, pois = { poi("Frostwolf Graveyard", 8) } }))
 t:update(snap({ now = 110, stamp = 110, pois = { poi("Frostwolf Graveyard", 14) } }))
 bars = t:update(snap({ now = 200, stamp = 200, pois = { poi("Frostwolf Graveyard", 14) } }))
-near(find(bars, "poi:Frostwolf Graveyard").fraction, 90 / 300, "same icon again: the countdown goes on")
+near(find(bars, "poi:Frostwolf Graveyard").fraction, 90 / 301, "same icon again: the countdown goes on")
 bars = t:update(snap({ now = 210, stamp = 210, pois = { poi("Frostwolf Graveyard", 4) } }))
 b = find(bars, "poi:Frostwolf Graveyard")
 near(b.fraction, 0, "a new assault restarts it"); is(b.side, "alliance", "for the new side")
@@ -82,7 +82,7 @@ t = Tracker.new({})
 bars = t:update(snap({ now = 100, pois = { poi("Stonehearth Graveyard", 4, { secondsLeft = 90 }) } }))
 b = find(bars, "poi:Stonehearth Graveyard")
 check(b and not b.indeterminate, "secondsLeft makes an unknown start known"); is(b.text, "1:30", "90 s left")
-near(b.fraction, 1 - 90 / 300, "against the zone's length")
+near(b.fraction, 1 - 90 / 301, "against the zone's length")
 bars = t:update(snap({ now = 130, stamp = 100, pois = { poi("Stonehearth Graveyard", 4, { secondsLeft = 90 }) } }))
 is(find(bars, "poi:Stonehearth Graveyard").text, "1:00", "counts down from when it was read")
 bars = t:update(snap({ now = 140, stamp = 140, pois = { poi("Stonehearth Graveyard", 4, { secondsLeft = 0 }) } }))
@@ -167,9 +167,26 @@ bars = t:update(snap({ matchState = "engaged", matchDuration = 300, faction = "h
     pois = { poi("a", 8, { id = 1362 }), poi("c", 8, { id = 1352 }) } }))
 is(find(bars, "npcbuff").text, "15:00  x3", "a Horde player counts the Alliance bunkers")
 check(find(t:update(snap({ matchState = "waiting", matchDuration = 300 })), "npcbuff") == nil, "only while the match is engaged")
-check(find(t:update(snap({ matchState = "engaged", matchDuration = 1300 })), "npcbuff") == nil, "gone after 20 minutes")
-check(find(t:update(snap({ zone = "ab", matchState = "engaged", matchDuration = 100 })), "npcbuff") == nil, "AV only")
-check(find(t:update(snap({ matchState = "engaged" })), "npcbuff") == nil, "no duration, no bar")
+check(find(Tracker.new({}):update(snap({ matchState = "engaged", matchDuration = 1300 })), "npcbuff") == nil, "gone after 20 minutes")
+check(find(Tracker.new({}):update(snap({ zone = "ab", matchState = "engaged", matchDuration = 100 })), "npcbuff") == nil, "AV only")
+check(find(Tracker.new({}):update(snap({ matchState = "engaged" })), "npcbuff") == nil, "no duration ever, no bar")
+
+-- the buff hangs on the match's start: it runs between readings and through one with no duration, and never counts up
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, matchState = "engaged", matchDuration = 300 }))         -- start: 100 - 300 = -200 (or up to 1 s later)
+bars = t:update(snap({ now = 110, stamp = 110, matchState = "engaged" }))                       -- a reading with no duration
+is(find(bars, "npcbuff") and find(bars, "npcbuff").text, "14:50", "it runs on through a reading with no duration")
+t:update(snap({ now = 110.6, stamp = 110.6, matchState = "engaged", matchDuration = 311 })) -- start -200.4: earlier
+near(t.matchStart, -200.4, "a reading that puts the start earlier moves it")
+bars = t:update(snap({ now = 112, stamp = 112, matchState = "engaged", matchDuration = 311 }))   -- start -199: later, but within the slack
+near(t.matchStart, -200.4, "one that puts it a little later does not (the duration rounds down)")
+local before = find(bars, "npcbuff").fraction
+bars = t:update(snap({ now = 113, stamp = 113, matchState = "engaged", matchDuration = 312 }))
+check(find(bars, "npcbuff").fraction <= before, "the fill never goes back up")
+t:update(snap({ now = 120, stamp = 120, matchState = "engaged", matchDuration = 5 }))           -- the clock started over
+near(t.matchStart, 115, "a clock that started over is taken as it is")
+bars = t:update(snap({ now = 121, stamp = 121, matchState = "waiting", matchDuration = 6 }))
+check(find(bars, "npcbuff") == nil, "not engaged: no buff, whatever was anchored")
 
 -- widgets
 t = Tracker.new({})
@@ -184,8 +201,10 @@ bars = t:update(snap({ widgets = {
 b = find(bars, "widget:10")
 is(b.kind, "score", "double -> score"); near(b.leftFraction, 0.8, "left 400/500"); near(b.rightFraction, 0.5, "right 250/500"); is(b.text, "400  250", "text")
 b = find(bars, "widget:11"); near(b.fraction, 0.25, "status bar 50/200"); is(b.label, "Resources", "its label"); is(b.text, "50/200", "its text")
-b = find(bars, "widget:12"); is(b.kind, "capture", "tug -> capture kind"); near(b.leftFraction, 0.25, "tug"); near(b.rightFraction, 0.75, "tug rest")
+b = find(bars, "widget:12"); is(b.kind, "capture", "tug -> capture kind")
+near(b.leftFraction, 0.75, "tug: the marker a quarter from the left, the Alliance's share is the rest"); near(b.rightFraction, 0.25, "tug: the Horde's")
 b = find(bars, "widget:13"); is(b.kind, "timer", "timer widget"); near(b.fraction, 0.25, "its fraction")
+is(b.text, "2:30", "a header timer shows value - min as the time left")
 b = find(bars, "widget:14"); is(b.label, "Reinforcements 600", "text row"); is(b.fraction, nil, "no fill")
 owners = find(bars, "owners")
 is(#owners.items, 2, "icon rows feed the owners row"); is(owners.items[1].side, "alliance", "left row = Alliance")
@@ -201,7 +220,14 @@ check(find(bars, "widget:12") == nil, "capture off hides the tug bar")
 -- fill direction: a bar the game fills from the right is mirrored
 t = Tracker.new({})
 bars = t:update(snap({ widgets = { { kind = "tug", id = 12, min = 0, max = 100, value = 25, fromRight = true } } }))
-near(find(bars, "widget:12").leftFraction, 0.75, "a right-to-left tug is mirrored")
+near(find(bars, "widget:12").leftFraction, 0.25, "a right-to-left tug is mirrored")
+bars = t:update(snap({ widgets = { { kind = "tug", id = 12, min = 0, max = 100, value = 0, label = "Mage Tower" } } }))
+near(find(bars, "widget:12").leftFraction, 1, "the marker at the left end: all the Alliance's")
+is(find(bars, "widget:12").label, "Mage Tower", "a tug's own label")
+bars = t:update(snap({ widgets = { { kind = "timer", id = 13, min = 0, max = 600, value = 700 } } }))
+is(find(bars, "widget:13").text, "10:00", "a header timer past its range is clamped"); near(find(bars, "widget:13").fraction, 1, "full")
+bars = t:update(snap({ widgets = { { kind = "timer", id = 13, min = 60, max = 600, value = 90 } } }))
+is(find(bars, "widget:13").text, "0:30", "counted from its min")
 
 -- a zone-control widget gives one capture bar per zone
 bars = t:update(snap({ widgets = { { kind = "zones", id = 13, zones = {
@@ -245,6 +271,148 @@ many = {}
 for i = 1, 40 do many[i] = poi("P" .. i, 8, { id = i }) end
 owners = find(t:update(snap({ pois = many })), "owners")
 is(#owners.items, 24, "at most 24 owner dots")
+
+-- readings are told apart by their serial: two in one frame share a stamp and both count; a cached one is read once
+t = Tracker.new({})
+t:update(snap({ now = 90, stamp = 90, serial = 1, pois = { poi("Tower", 8) } }))
+t:update(snap({ now = 100, stamp = 100, serial = 2, pois = { poi("Tower", 8) } }))
+bars = t:update(snap({ now = 100, stamp = 100, serial = 3, pois = { poi("Tower", 9) } }))
+b = find(bars, "poi:Tower")
+check(b and not b.indeterminate, "a second reading in the same frame (same stamp, new serial) is read")
+bars = t:update(snap({ now = 101, stamp = 100, serial = 3, pois = { poi("Tower", 8) } }))
+check(find(bars, "poi:Tower") ~= nil, "the same serial again is not read again, even with other POIs")
+bars = t:update(snap({ now = 102, stamp = 102, serial = 4, pois = { poi("Tower", 8) } }))
+check(find(bars, "poi:Tower") == nil, "a new serial is read")
+
+-- settling: a change within 2 s of the seed is first sight (?); later it is timed; the game's own time still wins
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Tower", 8) } }))
+bars = t:update(snap({ now = 101, stamp = 101, pois = { poi("Tower", 9) } }))
+check(find(bars, "poi:Tower") and find(bars, "poi:Tower").indeterminate, "a change 1 s after the seed: ?")
+bars = t:update(snap({ now = 104, stamp = 104, pois = { poi("Tower", 12) } }))
+check(find(bars, "poi:Tower") and not find(bars, "poi:Tower").indeterminate, "a ? that changes side later is timed")
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Tower", 8) } }))
+bars = t:update(snap({ now = 103, stamp = 103, pois = { poi("Tower", 9) } }))
+check(find(bars, "poi:Tower") and not find(bars, "poi:Tower").indeterminate, "a change 3 s after the seed: timed")
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Tower", 8) } }))
+bars = t:update(snap({ now = 101, stamp = 101, pois = { poi("Tower", 9, { secondsLeft = 120 }) } }))
+is(find(bars, "poi:Tower") and find(bars, "poi:Tower").text, "2:00", "inside the window the game's own time still wins")
+
+-- the match is over: no capture, flag or NPC-buff countdowns; the widgets and the owners row stay; nil is not over
+for _, state in ipairs({ "postround", "complete" }) do
+    t = Tracker.new({})
+    t:update(snap({ now = 100, stamp = 100, pois = { poi("Tower", 8) } }))
+    bars = t:update(snap({ now = 110, stamp = 110, matchState = state, matchDuration = 500, pois = { poi("Tower", 9) },
+        flag = { endsAt = 120, total = 12 }, widgets = { { kind = "text", id = 5, text = "Victory" } } }))
+    check(find(bars, "poi:Tower") == nil, state .. ": no capture countdown")
+    check(find(bars, "npcbuff") == nil, state .. ": no NPC buff")
+    check(find(bars, "owners") ~= nil and find(bars, "widget:5") ~= nil, state .. ": the owners row and the widgets stay")
+    bars = t:update(snap({ zone = "wsg", now = 111, stamp = 111, matchState = state, flag = { endsAt = 120, total = 12 } }))
+    check(find(bars, "flag") == nil, state .. ": no flag countdown")
+end
+t = Tracker.new({})
+bars = t:update(snap({ zone = "wsg", now = 111, stamp = 111, flag = { endsAt = 120, total = 12 } }))
+check(find(bars, "flag") ~= nil, "no match state known: the flag countdown shows")
+
+-- missing points: kept as they were for 3 s, in their place; a change after a gap began when it went missing
+local function seeded()
+    local tr = Tracker.new({})
+    tr:update(snap({ now = 100, stamp = 100, pois = { poi("Aid", 8), poi("Tower", 8), poi("Zed", 8) } }))
+    tr:update(snap({ now = 110, stamp = 110, pois = { poi("Aid", 8), poi("Tower", 9), poi("Zed", 8) } })) -- timed from 110
+    return tr
+end
+t = seeded()
+bars = t:update(snap({ now = 111, stamp = 111, pois = { poi("Aid", 8), poi("Zed", 8) } }))
+is(find(bars, "poi:Tower") and find(bars, "poi:Tower").text, "5:00", "missing for 1 s: kept, still counting")
+bars = t:update(snap({ now = 112, stamp = 112, pois = { poi("Aid", 8), poi("Zed", 8) } }))
+is(find(bars, "poi:Tower") and find(bars, "poi:Tower").text, "4:59", "missing for 2 s: kept")
+is(find(bars, "owners").items[2].label, "Tower", "its dot keeps its place")
+bars = t:update(snap({ now = 113, stamp = 113, pois = { poi("Aid", 8), poi("Tower", 9), poi("Zed", 8) } }))
+check(find(bars, "poi:Tower") and not find(bars, "poi:Tower").indeterminate, "back, unchanged: still timed")
+is(find(bars, "poi:Tower").text, "4:58", "from its first start")
+t = seeded()
+t:update(snap({ now = 111, stamp = 111, pois = { poi("Aid", 8), poi("Zed", 8) } }))
+bars = t:update(snap({ now = 114.5, stamp = 114.5, pois = { poi("Aid", 8), poi("Zed", 8) } }))
+check(find(bars, "poi:Tower") == nil, "missing 3.5 s: hidden")
+is(#find(bars, "owners").items, 2, "its dot too")
+bars = t:update(snap({ now = 115, stamp = 115, pois = { poi("Aid", 8), poi("Tower", 9), poi("Zed", 8) } }))
+is(find(bars, "poi:Tower") and find(bars, "poi:Tower").text, "4:56", "back after 3.5 s with the same icon: it goes on (we know its start)")
+t = seeded()
+t:update(snap({ now = 111, stamp = 111, pois = { poi("Aid", 8), poi("Zed", 8) } }))
+t:update(snap({ now = 114.5, stamp = 114.5, pois = { poi("Aid", 8), poi("Zed", 8) } }))
+bars = t:update(snap({ now = 115, stamp = 115, pois = { poi("Aid", 8), poi("Tower", 12), poi("Zed", 8) } }))
+check(find(bars, "poi:Tower") and find(bars, "poi:Tower").indeterminate, "back after 3.5 s with another icon: when it changed is not known (?)")
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Aid", 8), poi("Tower", 8) } }))
+t:update(snap({ now = 110, stamp = 110, pois = { poi("Aid", 8) } }))                     -- gone at 110
+bars = t:update(snap({ now = 111, stamp = 111, pois = { poi("Aid", 8), poi("Tower", 12) } })) -- back, assaulted
+is(find(bars, "poi:Tower") and find(bars, "poi:Tower").text, "5:00", "a change after a gap began when the point went missing")
+t = seeded()
+bars = t:update(snap({ now = 111, stamp = 111, pois = {} }))
+is(find(bars, "poi:Tower") and find(bars, "poi:Tower").text, "5:00", "a reading with no points at all is passed over")
+is(#find(bars, "owners").items, 3, "nothing let go")
+-- every point out of sight for a minute (readings with none): a change seen after it is "?", not a full countdown
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Aid", 8), poi("Tower", 8) } }))
+for i = 1, 60 do t:update(snap({ now = 110 + i, stamp = 110 + i, pois = {} })) end
+bars = t:update(snap({ now = 171, stamp = 171, pois = { poi("Aid", 8), poi("Tower", 12) } }))
+check(find(bars, "poi:Tower") and find(bars, "poi:Tower").indeterminate, "a change after a minute of empty readings: ?")
+-- settling is per point: an empty first reading, or a point that appears later, gets its own window
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = {} }))
+t:update(snap({ now = 105, stamp = 105, pois = { poi("Tower", 8) } }))
+bars = t:update(snap({ now = 105.5, stamp = 105.5, pois = { poi("Tower", 9) } }))
+check(find(bars, "poi:Tower") and find(bars, "poi:Tower").indeterminate, "points first seen after an empty seed: a change 0.5 s later is ?")
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Aid", 8) } }))
+t:update(snap({ now = 103, stamp = 103, pois = { poi("Aid", 8), poi("Tower", 8) } }))
+bars = t:update(snap({ now = 103.3, stamp = 103.3, pois = { poi("Aid", 8), poi("Tower", 9) } }))
+check(find(bars, "poi:Tower") and find(bars, "poi:Tower").indeterminate, "a point that appears late: its icon filled in 0.3 s later is ?")
+-- a time the game gave, once over, gives way to our own timing
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Tower", 8) } }))
+t:update(snap({ now = 110, stamp = 110, pois = { poi("Tower", 9) } }))                       -- seen: 301 s from 110
+t:update(snap({ now = 111, stamp = 111, pois = { poi("Tower", 9, { secondsLeft = 10 }) } })) -- the game says 10
+bars = t:update(snap({ now = 115, stamp = 115, pois = { poi("Tower", 9) } }))
+is(find(bars, "poi:Tower").text, "0:06", "the game's time stands while it lasts")
+bars = t:update(snap({ now = 125, stamp = 125, pois = { poi("Tower", 9) } }))
+is(find(bars, "poi:Tower").text, "4:46", "once over (and a little), our own timing again, not 0:00 for minutes")
+-- an index that cannot be read is not replaced by the atlas (that would look like a change)
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Tower", 8, { atlas = "poi-tower" }) } }))
+t:update(snap({ now = 110, stamp = 110, pois = { poi("Tower", 9, { atlas = "poi-tower" }) } }))
+t:update(snap({ now = 120, stamp = 120, pois = { poi("Tower", nil, { atlas = "poi-tower" }) } }))
+bars = t:update(snap({ now = 121, stamp = 121, pois = { poi("Tower", 9, { atlas = "poi-tower" }) } }))
+is(find(bars, "poi:Tower").text, "4:50", "an unreadable index for one reading: the countdown goes on")
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Aid", 8), poi("Tower", 8) } }))
+t:update(snap({ now = 101, stamp = 101, pois = { poi("Aid", 8) } }))                     -- gone inside the settle window
+bars = t:update(snap({ now = 104, stamp = 104, pois = { poi("Aid", 8), poi("Tower", 12) } }))
+check(find(bars, "poi:Tower") and find(bars, "poi:Tower").indeterminate, "a gap that began inside the settle window: ?")
+
+-- countdown text rounds up: 0:00 only when the time is up
+is(Tracker.mmss(0.4), "0:01", "0.4 s left shows 0:01"); is(Tracker.mmss(12 + 1e-9), "0:12", "float noise does not add a second")
+is(Tracker.mmss(59.2), "1:00", "59.2 s shows 1:00"); is(Tracker.mmss(0), "0:00", "0 shows 0:00")
+
+-- a countdown the game timed stands through readings that give no time, while the icon is the same
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Gold Mine", 77) } }))                         -- 77: an icon not in any table
+t:update(snap({ now = 100, stamp = 100.5, serial = "a", pois = { poi("Gold Mine", 77, { secondsLeft = 40 }) } }))
+bars = t:update(snap({ now = 105.5, stamp = 105.5, serial = "b", pois = { poi("Gold Mine", 77) } })) -- no time now
+b = find(bars, "poi:Gold Mine")
+check(b and not b.indeterminate, "the game's countdown stands when a reading gives no time")
+is(b and b.text, "0:35", "and keeps counting from the game's time"); near(b and b.fraction, 5 / 40, "against the longest time the game gave")
+bars = t:update(snap({ now = 140, stamp = 140, serial = "c", pois = { poi("Gold Mine", 77) } }))
+check(find(bars, "poi:Gold Mine") ~= nil, "still there at its end")
+bars = t:update(snap({ now = 143, stamp = 143, serial = "d", pois = { poi("Gold Mine", 77) } }))
+check(find(bars, "poi:Gold Mine") == nil, "gone a little past its end, when the game says nothing more")
+t = Tracker.new({})
+t:update(snap({ now = 100, stamp = 100, pois = { poi("Gold Mine", 77) } }))
+t:update(snap({ now = 101, stamp = 101, pois = { poi("Gold Mine", 77, { secondsLeft = 40 }) } }))
+bars = t:update(snap({ now = 102, stamp = 102, pois = { poi("Gold Mine", 78) } }))                  -- the icon changed: over
+check(find(bars, "poi:Gold Mine") == nil, "an icon change ends a game-timed countdown at once")
 
 -- samples
 local sample = Tracker.sample()

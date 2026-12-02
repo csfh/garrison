@@ -11,8 +11,15 @@
 -- Every call is behind pcall: a name this client lacks (or changes) loses that one source, not the addon.
 --
 -- The poll: the game pushes events when a POI or a widget changes, but a widget's own timer ticks without one, so while
--- we are in a battleground the game is read once a second (and at once on an event), and the bars are redrawn four
+-- we are in a battleground the game is read once a second (and soon after an event), and the bars are redrawn four
 -- times a second from the last reading, so a countdown runs smoothly. Outside a battleground nothing runs.
+--
+-- A map point's change is read IN its event (AREA_POIS_UPDATED), not at the next redraw: a capture's countdown starts
+-- at that moment, which is how its length was measured (Zones.lua). The event fires at most once a frame.
+--
+-- Every loading screen (PLAYER_ENTERING_WORLD), and a new instance id, starts over: the next reading seeds again (the
+-- seeding rule, Tracker.lua). Going from one Alterac Valley straight into another must not compare the new one's icons
+-- with the old one's.
 
 local _, Garrison = ...
 local Zones, Widgets, Tracker = Garrison.Zones, Garrison.Widgets, Garrison.Tracker
@@ -28,10 +35,15 @@ local MAX_PARENTS = 4    -- how far up from the player's map the POIs are looked
 local db
 local tracker
 local zone               -- the Zones key we are in, or nil
+local instance           -- the instance id we are in, or nil
+local enteredAt          -- GetTime() at the last start-over (a loading screen), for the watch log
 local homeMap            -- the map the POIs are read from, once found (it stays: a mine's own map must not lose the rest)
+local homeWhy            -- why that map (for the dump)
 local gate               -- { endsAt, total }: the "battle begins" countdown
 local flag               -- { endsAt, total }: the next flag, after a capture (Warsong Gulch)
+local ended              -- the match is over (PVP_MATCH_COMPLETE): no flag countdowns any more
 local reading            -- the last snapshot
+local serial = 0         -- the number of the last reading (Tracker.lua tells readings apart by it)
 local readAt = -1000
 local dirty = true
 local acc = 0
@@ -105,15 +117,22 @@ function Sources.listWidgets()
     if not mgr then return out end
     for _, set in ipairs(widgetSets()) do
         local list = call(mgr.GetAllWidgetsBySetID, set.id)
+        if Garrison.secret(list) then sawSecret = true; list = nil end -- (a table we may not look inside)
         for _, w in ipairs(type(list) == "table" and list or {}) do
-            local id = readable(w.widgetID)
+            local id = type(w) == "table" and not Garrison.secret(w) and readable(w.widgetID) or nil
+            if type(w) == "table" and type(id) ~= "number" then sawSecret = true end
             if type(id) == "number" and not seen[id] then
                 seen[id] = true
                 local typeName = widgetTypeName(readable(w.widgetType))
-                local getter = typeName and mgr[Widgets.getterName(typeName)]
+                local getter
+                for _, name in ipairs(typeName and Widgets.getterNames(typeName) or {}) do
+                    if type(mgr[name]) == "function" then getter = mgr[name]; break end
+                end
                 local info = getter and call(getter, id) or nil
+                local secretInfo = Garrison.secret(info) or nil
+                if secretInfo then sawSecret, info = true, nil end
                 out[#out + 1] = { set = set.name, setID = set.id, id = id, widgetType = readable(w.widgetType),
-                    typeName = typeName, info = info }
+                    typeName = typeName, info = type(info) == "table" and info or nil, secretInfo = secretInfo }
             end
         end
     end
@@ -165,6 +184,7 @@ end
 
 local function poiIds(map)
     local ids = call(C_AreaPoiInfo and C_AreaPoiInfo.GetAreaPOIForMap, map)
+    if Garrison.secret(ids) then sawSecret = true; return {} end
     return type(ids) == "table" and ids or {}
 end
 
@@ -178,10 +198,32 @@ local function zoneLevel(map)
     return not (type(mapType) == "number" and continent and mapType <= continent)
 end
 
+-- The order:
+--   1. a known map of the battleground (Zones.lua) that the player is on;
+--   2. without that, the battleground's only known map that has points (the player's map not told yet, or still the
+--      one from before the loading screen, which is not a known one). Several known maps with points (Arathi Basin has
+--      four variants) and the player's map not told yet: wait for it, rather than pick a variant's map for the match;
+--   3. the player's own map and its parents.
+-- A map is kept only when it has points.
 local function pickMap()
     if homeMap then return homeMap end
-    for _, map in ipairs(Sources.mapChain()) do
-        if zoneLevel(map) and #poiIds(map) > 0 then homeMap = map; return map end
+    local def = Zones.def(zone)
+    local known = def and def.maps or {}
+    local chain = Sources.mapChain()
+    local onChain = {}
+    for _, map in ipairs(chain) do onChain[map] = true end
+    local function keep(map, why) homeMap, homeWhy = map, why; return map end
+    for _, map in ipairs(known) do
+        if onChain[map] and #poiIds(map) > 0 then return keep(map, "a known map of this battleground, and the player's") end
+    end
+    local withPoints = {}
+    for _, map in ipairs(known) do
+        if #poiIds(map) > 0 then withPoints[#withPoints + 1] = map end
+    end
+    if #withPoints == 1 then return keep(withPoints[1], "the only known map of this battleground with points") end
+    if #withPoints > 1 and #chain == 0 then return nil end
+    for _, map in ipairs(chain) do
+        if zoneLevel(map) and #poiIds(map) > 0 then return keep(map, "the player's map (or a parent)") end
     end
     return nil
 end
@@ -193,7 +235,9 @@ function Sources.listPois(map)
     if not (api and map) then return out end
     for _, id in ipairs(poiIds(map)) do
         local info = call(api.GetAreaPOIInfo, map, id)
-        if Garrison.secret(info) then sawSecret = true
+        if Garrison.secret(info) then
+            sawSecret = true
+            out[#out + 1] = { id = readable(id), secret = true } -- (the dump shows it; the Tracker does not get it)
         elseif type(info) == "table" then
             local timed = readable(call(api.IsAreaPOITimed, id))
             local left = readable(call(api.GetAreaPOISecondsLeft, id))
@@ -206,10 +250,10 @@ end
 local function readPois(map)
     local out = {}
     for _, p in ipairs(Sources.listPois(map)) do
-        local info = scrub(p.info) or {}
+        local info = not p.secret and scrub(p.info) or {}
         local left = type(p.secondsLeft) == "number" and p.secondsLeft > 0 and p.secondsLeft or nil
         local name = type(info.name) == "string" and info.name or nil
-        if name or p.id then -- (a point we can neither name nor number cannot be told apart from another)
+        if not p.secret and (name or p.id) then -- (a point we can neither name nor number cannot be told apart from another)
             out[#out + 1] = { id = p.id, name = name,
                 textureIndex = type(info.textureIndex) == "number" and info.textureIndex or nil,
                 atlas = type(info.atlasName) == "string" and info.atlasName or nil, secondsLeft = left }
@@ -242,16 +286,30 @@ local function faction()
     return nil
 end
 
+-- One part of a reading, guarded: a part that fails gives nothing this time (the map points then count as out of sight,
+-- Tracker.lua) and is told once, and the other parts are still read.
+local partFailed = {}
+local function part(name, fn, ...)
+    local ok, result = pcall(fn, ...)
+    if ok then return result end
+    if not partFailed[name] then
+        partFailed[name] = true
+        Garrison.reply("could not read the " .. name .. ": " .. tostring(result))
+    end
+    return nil
+end
+
 -- The snapshot of the game now. `stamp` is when it was read.
 function Sources.snapshot()
     sawSecret = false
     local now = GetTime()
-    local snap = { now = now, stamp = now, zone = zone, pois = {}, gate = gate, flag = flag }
+    serial = serial + 1
+    local snap = { now = now, stamp = now, serial = serial, zone = zone, pois = {}, gate = gate, flag = flag }
     local map = zone and pickMap() or nil
     snap.mapID = map
-    if map then snap.pois = readPois(map) end
-    snap.widgets = zone and readWidgets() or {}
-    snap.matchState = zone and matchState() or nil
+    if map then snap.pois = part("map points", readPois, map) or {} end
+    snap.widgets = zone and part("widgets", readWidgets) or {}
+    snap.matchState = zone and (ended and "complete" or matchState()) or nil
     snap.matchDuration = zone and matchDuration() or nil
     snap.faction = faction()
     snap.limited = sawSecret
@@ -262,15 +320,17 @@ end
 -- Where we are
 --------------------------------------------------------------------------------
 
+-- The zone key and the instance id we are in.
 local function detectZone()
     local instanceID = readable(select(8, call(GetInstanceInfo)))
     local isBattleground = readable(call(C_PvP and C_PvP.IsBattleground)) == true
     if type(instanceID) ~= "number" then instanceID = nil end
-    return Zones.zoneFor(instanceID, isBattleground)
+    return Zones.zoneFor(instanceID, isBattleground), instanceID
 end
 
 function Sources.zone() return zone end
-function Sources.homeMapNow() return homeMap end -- (for the dump: the map the POIs are read from, once found)
+function Sources.enteredAt() return enteredAt end
+function Sources.homeMapNow() return homeMap, homeWhy end -- (for the dump: the map the POIs are read from, and why)
 function Sources.tracker() return tracker end
 
 -- Draw what there is: the bars of the battleground we are in, else the samples (when asked for or the stack is unlocked),
@@ -288,12 +348,21 @@ function Garrison.redraw()
 end
 
 -- One tick: read the game if it is time (or something said it changed), update the tracker, draw.
+-- A reading that fails keeps the last one: the countdowns go on and the bars are drawn, and it is told once.
+local readFailed = false
 function Sources.tick()
     if not (zone and tracker) then return end
     tracker.enabled = Garrison.db().enabled -- (a reset makes a new table: ask each time)
     local now = GetTime()
     if dirty or now - readAt >= READ_EVERY then
-        reading, readAt, dirty = Sources.snapshot(), now, false
+        readAt, dirty = now, false
+        local ok, snap = pcall(Sources.snapshot)
+        if ok then
+            reading = snap
+        elseif not readFailed then
+            readFailed = true
+            Garrison.reply("could not read the game: " .. tostring(snap))
+        end
     end
     if reading then
         reading.now = now
@@ -304,29 +373,39 @@ function Sources.tick()
     Garrison.redraw()
 end
 
--- The zone may have changed (a loading screen, or a zone change inside the instance): start over when it did.
-local function evaluate()
-    local now = detectZone()
-    if now ~= zone then
-        zone, homeMap, gate, flag, reading, lastBars, lastInfo, dirty = now, nil, nil, nil, nil, nil, nil, true
+-- Where we are now. `fresh` (a loading screen, a login): start over whatever it is. Otherwise (a zone change inside an
+-- instance) start over only when the battleground or the instance is another one.
+local function evaluate(fresh)
+    local now, id = detectZone()
+    -- (an instance id that cannot be read for a moment, inside a battleground, is not another instance)
+    if not fresh and zone and id == nil then now, id = zone, instance end
+    if fresh or now ~= zone or id ~= instance then
+        zone, instance, enteredAt = now, id, GetTime()
+        homeMap, homeWhy, gate, flag, ended, reading, lastBars, lastInfo = nil, nil, nil, nil, nil, nil, nil, nil
         tracker:reset()
+        if Garrison.Dump and Garrison.Dump.onReset then pcall(Garrison.Dump.onReset) end
         if zone then driver:Show() else driver:Hide() end
     end
     dirty = true
     if zone then Sources.tick() else Garrison.redraw() end
 end
 
--- Every frame is too often: the bars are redrawn four times a second. A failure is told once (the next tick tries again).
+-- One tick, guarded: a failure is told once (the next tick tries again).
 local tickFailed = false
-driver:SetScript("OnUpdate", function(_, elapsed)
-    acc = acc + elapsed
-    if acc < DRAW_EVERY then return end
-    acc = 0
+local function safeTick()
     local ok, err = pcall(Sources.tick)
     if not ok and not tickFailed then
         tickFailed = true
         Garrison.reply("could not draw the bars: " .. tostring(err))
     end
+end
+
+-- Every frame is too often: the bars are redrawn four times a second.
+driver:SetScript("OnUpdate", function(_, elapsed)
+    acc = acc + elapsed
+    if acc < DRAW_EVERY then return end
+    acc = 0
+    safeTick()
 end)
 
 --------------------------------------------------------------------------------
@@ -346,21 +425,30 @@ end
 function handlers.PLAYER_LOGIN()
     if not db then return end
     -- each step on its own: the button or the page failing must not leave the bars dead for the session
-    for _, step in ipairs({ Garrison.createMinimapButton, Garrison.registerSettings, Garrison.Bars.create, evaluate }) do
+    local function start() evaluate(true) end
+    for _, step in ipairs({ Garrison.createMinimapButton, Garrison.registerSettings, Garrison.Bars.create, start }) do
         local ok, err = pcall(step)
         if not ok then Garrison.reply("login: " .. tostring(err)) end
     end
 end
 
-function handlers.PLAYER_ENTERING_WORLD() if db then evaluate() end end
-function handlers.ZONE_CHANGED_NEW_AREA() if db then evaluate() end end
+function handlers.PLAYER_ENTERING_WORLD() if db then evaluate(true) end end
+function handlers.ZONE_CHANGED_NEW_AREA() if db then evaluate(false) end end
 
-function handlers.AREA_POIS_UPDATED() dirty = true end
+-- read at once: a capture starts at this moment (see the top of this file)
+function handlers.AREA_POIS_UPDATED()
+    dirty = true
+    if zone then safeTick() end
+end
 function handlers.UPDATE_UI_WIDGET() dirty = true end
 function handlers.UPDATE_ALL_UI_WIDGETS() dirty = true end
 function handlers.PVP_MATCH_STATE_CHANGED() dirty = true end
 function handlers.PVP_MATCH_ACTIVE() dirty = true end
-function handlers.PVP_MATCH_COMPLETE() dirty = true end
+-- The match is over. The winning capture's chat line came just before this, so its flag countdown goes now, and no
+-- later line starts one.
+function handlers.PVP_MATCH_COMPLETE()
+    ended, flag, dirty = true, nil, true
+end
 function handlers.ADDON_RESTRICTION_STATE_CHANGED() dirty = true end
 
 function handlers.START_TIMER(timerType, timeRemaining, totalTime)
@@ -375,7 +463,7 @@ end
 -- (a secret line is no capture); zones without a `flagRespawn` ignore it.
 local function onFlagLine(text)
     local def = Garrison.Zones.def(zone)
-    if not (def and def.flagRespawn) then return end
+    if ended or not (def and def.flagRespawn) then return end
     text = readable(text)
     if Garrison.Zones.isFlagCapture(text) then
         flag = { endsAt = GetTime() + def.flagRespawn, total = def.flagRespawn }

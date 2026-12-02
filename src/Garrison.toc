@@ -2,7 +2,7 @@
 ## Title: Garrison
 ## Group: Brassware
 ## Notes: Small status bars for the captures, timers and score of a battleground, starting with Alterac Valley: graveyards, towers and bases being captured, the battle's start, the NPC buff, the game's own score bars, and who holds what. They show only inside a battleground. A minimap button or /garrison opens the settings; /garrison dump shows what the game says in a match.
-## Version: 0.1.0
+## Version: 0.2.0
 ## IconTexture: Interface\AddOns\Garrison\Media\Garrison
 ## OptionalDeps: Swatch, Atelier, Brassware
 ## SavedVariables: GarrisonDB

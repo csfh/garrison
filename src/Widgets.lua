@@ -1,14 +1,15 @@
 -- Widgets: the game's UI widgets (the score, the timers and the icon rows a battleground puts at the top of the screen)
 -- turned into plain tables that Tracker.lua can read. Pure: Sources.lua makes the calls, this only reads what came back
--- (tools/test_widgets.lua).
+-- (tools/test_zones.lua).
 --
 --   Widgets.normalize(typeName, info, id) -> nil | one of
 --     { kind = "bar",     id, min, max, value, text }                  a status bar
 --     { kind = "double",  id, left, leftMax, right, rightMax, text }   two sides, the left one the Alliance's
---     { kind = "tug",     id, value, min, max, fromRight, text }       a capture bar: where the tug of war stands
---                                                                      (fromRight: the game fills it from the right edge)
+--     { kind = "tug",     id, value, min, max, fromRight, label }      a capture bar or a tug of war: where the marker
+--                                                                      stands (fromRight: the game draws it from the right)
 --     { kind = "zones",   id, zones = { {value, min, max, state, tooltip} } }   a zone-control widget: one tug per entry
---     { kind = "timer",   id, min, max, value, text }                  a header timer (what `value` counts is unverified)
+--     { kind = "timer",   id, min, max, value, text }                  a header timer: value - min is the time left (as
+--                                                                      Blizzard_UIWidgetTemplateScenarioHeaderTimer shows it)
 --     { kind = "text",    id, text }                                   any widget that is just words
 --     { kind = "icons",   id, left = { {state, tooltip} }, right = { ... } }   an icon row, one list per side
 --   nil: the widget is hidden, has no usable fields, or is a type we do not read (the dump still lists it).
@@ -64,7 +65,16 @@ local READERS = {
         local min, max, value = number(info.barMinValue), number(info.barMaxValue), number(info.barValue)
         if not (min and max and value and max > min) then return nil end
         -- Enum CaptureBarWidgetFillDirectionType: 0 RightToLeft, 1 LeftToRight (what each does to a side is unverified)
-        return { kind = "tug", id = id, min = min, max = max, value = value, fromRight = info.fillDirectionType == 0 }
+        local tip = str(info.tooltip)
+        return { kind = "tug", id = id, min = min, max = max, value = value, fromRight = info.fillDirectionType == 0,
+            label = tip and tip:match("^[^\n]+") or nil }
+    end,
+    TugOfWar = function(info, id)
+        local min, max, value = number(info.minValue), number(info.maxValue), number(info.currentValue)
+        if not (min and max and value and max > min) then return nil end
+        local tip = str(info.tooltip)
+        return { kind = "tug", id = id, min = min, max = max, value = value, fromRight = false,
+            label = tip and tip:match("^[^\n]+") or nil }
     end,
     CaptureZone = function(info, id)
         local zone = zoneEntry(info.zoneInfo)
@@ -112,11 +122,20 @@ end
 function Widgets.reads(typeName) return READERS[typeName] ~= nil end
 
 -- The C_UIWidgetManager getter's name for a type. Most are Get<Type>WidgetVisualizationInfo, but not all of them:
--- Blizzard's own names have no "Widget" for these (checked against the client's UI source).
-local NO_WIDGET = { DoubleStateIconRow = true, TextureAndText = true, TextureAndTextRow = true, CaptureZone = true,
-    ZoneControl = true, TextColumnRow = true }
+-- Blizzard's own names have no "Widget" for these (the client's API docs, 1.60.1).
+local NO_WIDGET = { CaptureZone = true, DiscreteProgressSteps = true, DoubleStateIconRow = true, ItemDisplay = true,
+    Spacer = true, SpellDisplay = true, TextColumnRow = true, TextureAndTextRow = true, TextureAndText = true,
+    TextureWithAnimation = true, ZoneControl = true }
 function Widgets.getterName(typeName)
     return "Get" .. typeName .. (NO_WIDGET[typeName] and "" or "Widget") .. "VisualizationInfo"
+end
+
+-- Both spellings, the client's first: a getter renamed in a later client is still found (Sources.lua takes the first
+-- that exists).
+function Widgets.getterNames(typeName)
+    local with, without = "Get" .. typeName .. "WidgetVisualizationInfo", "Get" .. typeName .. "VisualizationInfo"
+    if NO_WIDGET[typeName] then return { without, with } end
+    return { with, without }
 end
 
 function Widgets.normalize(typeName, info, id)

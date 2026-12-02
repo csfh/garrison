@@ -89,14 +89,25 @@ function W.boot(config, addon)
         matchState = nil, matchDuration = nil, faction = "Alliance",
         secret = -987654.321,    -- a secret number still says it is a number: only the glue's filter stops it
         secretString = "<<secret>>",
-        secretTable = { "a table we may not look inside" },
+        -- a table we may not look inside: indexing it throws, as the client's do (ipairs and rawget still work)
+        secretTable = setmetatable({ "a table we may not look inside" },
+            { __index = function(_, key) error("the stub's secret table was indexed (" .. tostring(key) .. ")", 2) end }),
     }
     local game = config -- the test's own table, so what it changes later is what the game says
     for k, v in pairs(defaults) do if game[k] == nil then game[k] = v end end
     game.secretTable = game.secretTable or defaults.secretTable
 
-    local TYPES = { StatusBar = 2, DoubleStatusBar = 3, CaptureBar = 1, IconAndText = 0, ScenarioHeaderTimer = 20,
-        DoubleIconAndText = 5, DoubleStateIconRow = 14, Mystery = 99 }
+    -- Enum.UIWidgetVisualizationType as the client has it (1.60.1), and one number it does not know
+    local TYPES = {
+        IconAndText = 0, CaptureBar = 1, StatusBar = 2, DoubleStatusBar = 3, IconTextAndBackground = 4,
+        DoubleIconAndText = 5, StackedResourceTracker = 6, IconTextAndCurrencies = 7, TextWithState = 8,
+        HorizontalCurrencies = 9, BulletTextList = 10, ScenarioHeaderCurrenciesAndBackground = 11, TextureAndText = 12,
+        SpellDisplay = 13, DoubleStateIconRow = 14, TextureAndTextRow = 15, ZoneControl = 16, CaptureZone = 17,
+        TextureWithAnimation = 18, DiscreteProgressSteps = 19, ScenarioHeaderTimer = 20, TextColumnRow = 21, Spacer = 22,
+        UnitPowerBar = 23, FillUpFrames = 24, TextWithSubtext = 25, MapPinAnimation = 26, ItemDisplay = 27, TugOfWar = 28,
+        ScenarioHeaderDelves = 29, ButtonHeader = 30, PreyHuntProgress = 31,
+        Mystery = 99,
+    }
     local SETS = { TopCenter = 101, BelowMinimap = 102, ObjectiveTracker = 103 }
 
     local frames = {}
@@ -131,7 +142,11 @@ function W.boot(config, addon)
         C_PvP = {
             IsBattleground = function() return game.isBattleground end,
             GetActiveMatchState = function() return game.matchState end,
-            GetActiveMatchDuration = function() return game.matchDuration end,
+            -- whole seconds, like the game's time_t: from matchStartedAt when the test sets one
+            GetActiveMatchDuration = function()
+                if game.matchStartedAt then return math.floor(game.time - game.matchStartedAt) end
+                return game.matchDuration
+            end,
         },
         C_Map = {
             GetBestMapForUnit = function() return game.map end,
@@ -155,7 +170,8 @@ function W.boot(config, addon)
                 for _, list in pairs(game.pois) do for _, p in ipairs(list) do if p.id == id then return p.timed or false end end end
             end,
             GetAreaPOISecondsLeft = function(id)
-                for _, list in pairs(game.pois) do for _, p in ipairs(list) do if p.id == id then return p.secondsLeft or 0 end end end
+                -- nothing when the point has no time, as the client may ("MayReturnNothing")
+                for _, list in pairs(game.pois) do for _, p in ipairs(list) do if p.id == id then return p.secondsLeft end end end
             end,
         },
         Settings = {
@@ -186,13 +202,18 @@ function W.boot(config, addon)
         local mgr = {}
         for name, id in pairs(SETS) do mgr["Get" .. name .. "WidgetSetID"] = function() return id end end
         mgr.GetAllWidgetsBySetID = function(setID)
+            if game.secretWidgetList then return game.secretTable end
             local out = {}
             for _, w in ipairs(game.widgets) do
                 if SETS[w.set or "TopCenter"] == setID then out[#out + 1] = { widgetID = w.id, widgetType = TYPES[w.typeName], widgetSetID = setID } end
             end
             return out
         end
-        local NO_WIDGET = { DoubleStateIconRow = true, TextureAndText = true } -- the client's own spelling
+        -- the client's own spelling: these getters have no "Widget" in their name (typed from its API docs, not taken
+        -- from the addon, so the test does not check the addon against itself)
+        local NO_WIDGET = { CaptureZone = true, DiscreteProgressSteps = true, DoubleStateIconRow = true, ItemDisplay = true,
+            Spacer = true, SpellDisplay = true, TextColumnRow = true, TextureAndTextRow = true, TextureAndText = true,
+            TextureWithAnimation = true, ZoneControl = true }
         for typeName in pairs(TYPES) do
             mgr["Get" .. typeName .. (NO_WIDGET[typeName] and "" or "Widget") .. "VisualizationInfo"] = function(id)
                 for _, w in ipairs(game.widgets) do if w.id == id then return w.info end end

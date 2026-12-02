@@ -21,15 +21,24 @@ is(Zones.zoneFor(30, false), "av", "AV even when the game's flag is false")
 check(Zones.def("av") and Zones.def("av").name == "Alterac Valley", "def by key")
 is(Zones.def("nope"), nil, "unknown def"); is(Zones.def(nil), nil, "nil def")
 
--- every zone has the tables the Tracker reads
-for key, def in pairs(Zones.DEFS) do
-    check(type(def.name) == "string" and type(def.capture) == "table" and type(def.contested) == "table"
-        and type(def.controlled) == "table", key .. " has name, capture, contested, controlled")
-    for index, hit in pairs(def.contested) do
-        check(type(index) == "number" and (hit[1] == "alliance" or hit[1] == "horde") and type(hit[2]) == "string",
-            key .. " contested[" .. tostring(index) .. "] is { side, kind }")
-    end
+-- every zone has the tables the Tracker reads, and every icon entry is { side, state, kind }
+local function goodIcon(hit)
+    return (hit[1] == "alliance" or hit[1] == "horde") and (hit[2] == "assault" or hit[2] == "held") and type(hit[3]) == "string"
 end
+for key, def in pairs(Zones.DEFS) do
+    check(type(def.name) == "string" and type(def.capture) == "table", key .. " has name and capture")
+    for index, hit in pairs(def.icons or {}) do
+        check(type(index) == "number" and goodIcon(hit), key .. " icons[" .. tostring(index) .. "] is { side, state, kind }")
+    end
+    for _, map in ipairs(def.maps or {}) do check(type(map) == "number", key .. " maps are uiMapIDs") end
+    for kind, seconds in pairs(def.capture) do check(type(kind) == "string" and seconds > 0, key .. " capture." .. tostring(kind)) end
+end
+local count = 0
+for index, hit in pairs(Zones.ICONS) do
+    count = count + 1
+    check(type(index) == "number" and goodIcon(hit), "shared icon " .. tostring(index) .. " is { side, state, kind }")
+end
+is(count, 42, "the shared icons: 14 kinds being captured and 7 held, two sides each")
 for id, key in pairs(Zones.BY_INSTANCE) do check(Zones.DEFS[key] ~= nil, "instance " .. id .. " points at a def") end
 
 -- classify
@@ -50,15 +59,36 @@ side, state = Zones.classify(nil, { textureIndex = 4 })
 is(state, "unknown", "no def: unknown"); is(side, nil, "no def: no side")
 local _, none = Zones.classify(av, nil)
 is(none, "unknown", "no poi")
-local d = { contested = {}, controlled = { [2] = "horde" }, capture = {} }
-side, state = Zones.classify(d, { textureIndex = 2 })
-is(side, "horde", "controlled table"); is(state, "held", "controlled: held")
+side, state, kind = Zones.classify(av, { textureIndex = 15 })
+is(side, "alliance", "icon 15: held by the Alliance"); is(state, "held", "icon 15: held"); is(kind, "graveyard", "a graveyard")
+side, state, kind = Zones.classify(av, { textureIndex = 10 })
+is(side, "horde", "icon 10: the Horde's"); is(state, "held", "held"); is(kind, "tower", "a tower")
+side, state, kind = Zones.classify(av, { textureIndex = 3 })
+is(side, "alliance", "AV's own icon 3: the Alliance's mine"); is(state, "held", "held"); is(kind, "mine", "a mine")
+side = Zones.classify(av, { textureIndex = 2 })
+is(side, "horde", "AV's own icon 2: the Horde's mine")
+side, state = Zones.classify(Zones.def("ab"), { textureIndex = 2 })
+is(state, "unknown", "icon 2 means a mine only in AV"); is(side, nil, "and has no side elsewhere")
+local ab = Zones.def("ab")
+side, state, kind = Zones.classify(ab, { textureIndex = 32 })
+is(side, "alliance", "AB icon 32: the Alliance"); is(state, "assault", "assaulting"); is(kind, "farm", "the farm")
+side, state, kind = Zones.classify(Zones.def("other"), { textureIndex = 39 })
+is(side, "horde", "an unknown battleground reads the shared icons"); is(state, "assault", "assaulting"); is(kind, "stables", "stables")
+local d = { capture = {}, icons = { [4] = { "horde", "held", "camp" } } }
+side, state, kind = Zones.classify(d, { textureIndex = 4 })
+is(side, "horde", "a zone's own icon wins over the shared one"); is(state, "held", "its state"); is(kind, "camp", "its kind")
 
-is(Zones.captureSeconds(av, "graveyard"), 300, "AV graveyard 300 s")
-is(Zones.captureSeconds(av, "mine"), nil, "a mine has no countdown")
-is(Zones.captureSeconds(Zones.def("ab"), "base"), 61, "AB base 61 s")
-is(Zones.captureSeconds(nil, "base"), nil, "no def")
+is(Zones.captureSeconds(av, "graveyard"), 301, "AV graveyard 301 s")
+is(Zones.captureSeconds(av, "tower"), 301, "AV tower 301 s")
+is(Zones.captureSeconds(av, "mine"), nil, "an AV mine has no countdown")
+is(Zones.captureSeconds(ab, "farm"), 61, "AB farm 61 s"); is(Zones.captureSeconds(ab, "stables"), 61, "every AB base 61 s")
+is(Zones.captureSeconds(ab, "timed"), nil, "a point only the game timed has no length of ours")
+local ds = Zones.def("darkspear")
+is(Zones.captureSeconds(ds, "anything"), 60, "Darkspear: 60 s for any kind"); is(ds.flagRespawn, 23, "Darkspear's flag: 23 s")
+is(Zones.captureSeconds(Zones.def("other"), "farm"), nil, "an unknown battleground has no lengths")
+is(Zones.captureSeconds(nil, "farm"), nil, "no def")
 is(Zones.captureSeconds(av, nil), nil, "no kind")
+is(av.maps[1], 1459, "AV's map"); is(ds.maps[1], 2524, "Darkspear's map")
 
 -- widgets
 local w = Widgets.normalize("StatusBar", { barMin = 0, barMax = 100, barValue = 40, text = "Score" }, 7)
@@ -78,6 +108,18 @@ is(w.kind, "tug", "capture bar"); is(w.value, 25, "tug value")
 is(w.fromRight, false, "a left-to-right bar (type 1)")
 w = Widgets.normalize("CaptureBar", { barMinValue = 0, barMaxValue = 100, barValue = 25, fillDirectionType = 0 }, 3)
 is(w.fromRight, true, "a right-to-left bar")
+w = Widgets.normalize("TugOfWar", { minValue = 0, maxValue = 200, currentValue = 50, tooltip = "Mage Tower\nheld" }, 6)
+is(w.kind, "tug", "tug of war"); is(w.value, 50, "its value"); is(w.max, 200, "its max"); is(w.label, "Mage Tower", "its label")
+is(Widgets.normalize("TugOfWar", { minValue = 1, maxValue = 1, currentValue = 1 }, 6), nil, "an empty tug of war")
+-- the getter of every type with no "Widget" in its name (the client's API docs, 1.60.1), and the usual spelling
+for _, name in ipairs({ "CaptureZone", "DiscreteProgressSteps", "DoubleStateIconRow", "ItemDisplay", "Spacer", "SpellDisplay",
+    "TextColumnRow", "TextureAndTextRow", "TextureAndText", "TextureWithAnimation", "ZoneControl" }) do
+    is(Widgets.getterName(name), "Get" .. name .. "VisualizationInfo", name .. "'s getter")
+    is(Widgets.getterNames(name)[2], "Get" .. name .. "WidgetVisualizationInfo", name .. ": the other spelling second")
+end
+is(Widgets.getterName("StatusBar"), "GetStatusBarWidgetVisualizationInfo", "StatusBar's getter")
+is(Widgets.getterNames("TugOfWar")[1], "GetTugOfWarWidgetVisualizationInfo", "TugOfWar's getter first")
+is(Widgets.getterNames("TugOfWar")[2], "GetTugOfWarVisualizationInfo", "then the other spelling")
 w = Widgets.normalize("CaptureZone", { zoneInfo = { min = 0, max = 100, current = 40, state = 1, tooltip = "Tower\nline" } }, 4)
 is(w.kind, "zones", "capture zone"); is(#w.zones, 1, "one zone"); is(w.zones[1].value, 40, "zone value")
 w = Widgets.normalize("ZoneControl", { zoneEntries = { { min = 0, max = 10, current = 5 }, { min = 3, max = 3, current = 3 }, "x" } }, 5)
