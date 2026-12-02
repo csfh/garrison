@@ -25,8 +25,8 @@
 -- bar = { key, kind = "capture" | "timer" | "score" | "header" | "line" | "note", label, text, side, fraction,
 --         indeterminate, bound, icon, strong, leftFraction, rightFraction }
 --   fraction: 0..1, how full the bar is (nil: no fill, just the words); `indeterminate`: full but dim, "start unknown";
---   bound: the time is an upper limit ("≤ 3:31"): the capture was under way when Garrison first saw it, so it ends no
---     later than that sight plus its length; the fill is the least it can have done;
+--   bound: the time is an upper limit (text "3:31", which the View draws as "≤ 3:31"): the capture was under way when
+--     Garrison first saw it, so it ends no later than that sight plus its length; the fill is the least it can have done;
 --   a capture: side = the side capturing it, icon = its map icon (AreaPOIInfo.textureIndex), strong = drawn at full
 --     strength (the enemy taking ours);
 --   header: a group's title over its captures ("Losing", "Taking"), text = how many; line: words only (the NPC buff);
@@ -343,7 +343,7 @@ function Tracker:update(snap)
                     bar.fraction = obj.duration and obj.duration > 0 and (1 - left / obj.duration) or 0
                     bar.text = mmss(left)
                 elseif limit then
-                    bar.bound, bar.fraction, bar.text = true, 1 - limit / obj.duration, "≤ " .. mmss(limit)
+                    bar.bound, bar.fraction, bar.text = true, 1 - limit / obj.duration, mmss(limit)
                 else
                     bar.indeterminate, bar.text = true, "?"
                 end
@@ -403,7 +403,7 @@ function Tracker.sample()
         { key = "s:sh", kind = "capture", label = "Stonehearth Graveyard", side = "horde", icon = 14,
             strong = true, fraction = 0.7, text = "1:30" },
         { key = "s:db", kind = "capture", label = "Dun Baldar South Bunker", side = "horde", icon = 12, strong = true,
-            bound = true, fraction = 0.3, text = "≤ 3:31" },
+            bound = true, fraction = 0.3, text = "3:31" },
         { key = "s:taking", kind = "header", label = "Taking", text = "2", side = "alliance" },
         { key = "s:tp", kind = "capture", label = "Tower Point", side = "alliance", icon = 9,
             fraction = 0.25, text = "3:45" },

@@ -11,30 +11,23 @@ globals = {
     SlashCmdList = { fields = { GARRISON = { read_only = false } } }, -- (the one field the addon adds)
 }
 
--- the game's own names, which the addon only reads (the client's API, frames and globals)
+-- the names the addon only reads: the client's API for the battleground (its models and controllers read the game; they
+-- draw nothing), and Swatch (a dependency), whose Views draw everything. A drawing name of the game's (CreateTexture is a
+-- method, but UIParent, Minimap, GameTooltip, Settings ...) is not listed, so luacheck stops it too, beside
+-- brassware/scripts/tests/test_mvc.lua.
 read_globals = {
-    "Atelier", -- (another addon's, optional)
+    "Swatch",
     "C_AreaPoiInfo",
-    "C_Minimap",
     "C_Map",
     "C_PvP",
     "C_RestrictedActions",
     "C_UIWidgetManager",
-    "CreateFrame",
+    "CreateFrame", -- (only for Sources.lua's two plain frames: its events and its poll)
     "Enum",
-    "GameTooltip",
     "GetBattlefieldArenaFaction",
-    "GetCursorPosition",
     "GetInstanceInfo",
-    "GetMinimapShape",
     "GetTime",
     "IsActiveBattlefieldArena",
-    "LibStub",
-    "Minimap",
-    "MinimalSliderWithSteppersMixin",
-    "Settings",
-    "STANDARD_TEXT_FONT",
-    "UIParent",
     "UnitFactionGroup",
     "canaccesstable",
     "date",

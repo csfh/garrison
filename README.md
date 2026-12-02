@@ -23,7 +23,7 @@ Garrison only reads what the game shows: the battleground's UI widgets, its map 
 | `/garrison watch` | switches the change log on or off; while on, every capture is timed (`GarrisonDB.dump.captures`) |
 | `/garrison minimap` | shows or hides the minimap button |
 
-**Swatch** and **Atelier** are optional. With Swatch the bars use its fill, trough, bevel, gloss and glint; without it they use plain game textures. With Atelier a look can restyle the fill, face, border, gloss, spark and text (Atelier.lua; the studio shows a sample stack).
+**Swatch is required** (since 0.4.0): Garrison draws nothing itself. Its bars, settings page, minimap button and chat lines are Swatch's Views (`Swatch.Views`), which draw with Swatch's design tokens. **Atelier** is optional: with it a look can restyle the bars' fill, face, border, gloss, spark and text (saved as `@Garrison/...`, as before), and its studio shows a sample stack.
 
 ## Installing
 
@@ -33,7 +33,7 @@ holds the `Garrison` folder). Or, from a checkout, copy `src` into `Interface/Ad
 
 ## How it works
 
-Each second, and at once when a map point changes, Garrison reads the game into a plain snapshot (`Sources.lua`). `Tracker.lua` turns snapshots into bars and remembers what has to be remembered between them: it keys objectives by name, because the game gives a map point a new id as its state changes, and it starts a capture countdown only on a change it saw between two readings (or when the game itself gives the seconds left). `Bars.lua` draws them in one frame of ours. `Zones.lua` and `Widgets.lua` are plain data and readers with no game calls, so all of it but the drawing is tested offline.
+Each second, and at once when a map point changes, Garrison reads the game into a plain snapshot (`Sources.lua`). `Tracker.lua` turns snapshots into bars and remembers what has to be remembered between them: it keys objectives by name, because the game gives a map point a new id as its state changes, and it starts a capture countdown only on a change it saw between two readings (or when the game itself gives the seconds left). Garrison keeps the models and the controllers; Swatch has the Views. `Display.lua` hands the bars to `Swatch.Views.BarStack`, `Settings.lua` says what is on the settings page (`Views.SettingsPage`), `Minimap.lua` is a few lines of `Views.MinimapButton`, and `Commands.lua` is `/garrison`. Garrison makes no frame that shows (only `Sources.lua`'s two invisible ones, for its events and its poll) and holds no colour, size, font or file: `brassware/scripts/tests/test_mvc.lua` fails if it does. `Zones.lua` and `Widgets.lua` are plain data and readers with no game calls, so all of it but the drawing is tested offline.
 
 ### How a capture is timed
 
@@ -49,7 +49,7 @@ With `/garrison watch` on, every capture is timed from icon change to icon chang
 
 ## Tests
 
-Offline, from the repository root: `lua5.1 tools/test_<name>.lua` (`test_zones.lua`: the battleground tables and the widget readers; `test_tracker.lua`: snapshots in, bars out, the first-reading rule above all; `test_load.lua`: the whole addon against a stub game, from login to leaving a battleground and going straight into the next, with the page, the commands, the dump and the watch's measurements).
+Offline, from the repository root: `lua5.1 tools/test_<name>.lua` (`test_zones.lua`: the battleground tables and the widget readers; `test_tracker.lua`: snapshots in, bars out, the first-reading rule above all; `test_load.lua`: the whole addon against a stub game, with Swatch's real Views loaded first (`../swatch/src`), from login to leaving a battleground and going straight into the next, with the page, the commands, the dump, the watch's measurements and the move of the saved settings to 0.4.0's).
 `brassware/scripts/run_tests.sh` (the brassware repository, with the repositories side by side) runs the tests of every addon.
 
 Lint: `luacheck --std lua51 src tools` from the repository root (its settings are in `.luacheckrc`).

@@ -47,7 +47,7 @@ local serial = 0         -- the number of the last reading (Tracker.lua tells re
 local readAt = -1000
 local dirty = true
 local acc = 0
-local lastBars, lastInfo
+local lastBars
 local watching = false
 
 local driver = CreateFrame("Frame")
@@ -341,18 +341,10 @@ function Sources.enteredAt() return enteredAt end
 function Sources.homeMapNow() return homeMap, homeWhy end -- (for the dump: the map the POIs are read from, and why)
 function Sources.tracker() return tracker end
 
--- Draw what there is: the bars of the battleground we are in, else the samples (when asked for or the stack is unlocked),
--- else nothing.
-function Garrison.redraw()
-    local Bars = Garrison.Bars
-    if not Bars then return end
-    if zone and lastBars then
-        Bars.show(lastBars, lastInfo)
-    elseif Garrison.sampling or (db and not db.locked) then
-        Bars.show(Tracker.sample(), { sample = true })
-    else
-        Bars.hide()
-    end
+-- The bars of the battleground we are in, from the last reading, or nil outside one (Display.lua draws them).
+function Sources.bars()
+    if zone and lastBars then return lastBars end
+    return nil
 end
 
 -- One tick: read the game if it is time (or something said it changed), update the tracker, draw.
@@ -376,7 +368,7 @@ function Sources.tick()
         reading.now = now
         reading.gate = gate
         reading.flag = flag
-        lastBars, lastInfo = tracker:update(reading)
+        lastBars = tracker:update(reading) -- (the bars; the info that comes with them is the dump's business)
     end
     Garrison.redraw()
 end
@@ -389,7 +381,7 @@ local function evaluate(fresh)
     if not fresh and zone and id == nil then now, id = zone, instance end
     if fresh or now ~= zone or id ~= instance then
         zone, instance, enteredAt = now, id, GetTime()
-        homeMap, homeWhy, gate, flag, ended, reading, lastBars, lastInfo = nil, nil, nil, nil, nil, nil, nil, nil
+        homeMap, homeWhy, gate, flag, ended, reading, lastBars = nil, nil, nil, nil, nil, nil, nil
         tracker:reset()
         if Garrison.Dump and Garrison.Dump.onReset then pcall(Garrison.Dump.onReset) end
         if zone then driver:Show() else driver:Hide() end
@@ -434,7 +426,7 @@ function handlers.PLAYER_LOGIN()
     if not db then return end
     -- each step on its own: the button or the page failing must not leave the bars dead for the session
     local function start() evaluate(true) end
-    for _, step in ipairs({ Garrison.createMinimapButton, Garrison.registerSettings, Garrison.Bars.create, start }) do
+    for _, step in ipairs({ Garrison.createMinimapButton, Garrison.registerSettings, Garrison.createStack, start }) do
         local ok, err = pcall(step)
         if not ok then Garrison.reply("login: " .. tostring(err)) end
     end

@@ -14,6 +14,16 @@ local AV_MAP = 1459
 local function points(world) local t = world.garrison.Sources.tracker(); return t and t.order or {} end
 local function point(world, name) local t = world.garrison.Sources.tracker(); return t and t.objects[name] end
 local function unsure(r) return r ~= nil and (r.bar.bound or r.bar.indeterminate) and true or false end
+-- a frame the stub game made, by name (the stack's, to drag it as a player would; the settings panel, to press Defaults)
+local function named(world, name)
+    for _, f in ipairs(world.frames) do if f.name == name then return f end end
+end
+-- a control on the settings page, as the controller handed it to Swatch's View, by its words
+local function control(world, words)
+    for _, item in ipairs(world.garrison.settingsPage:Items()) do
+        if item.text == words or item.label == words then return item end
+    end
+end
 local function poi(id, name, texture, extra)
     local p = { id = id, name = name, textureIndex = texture }
     for k, v in pairs(extra or {}) do p[k] = v end
@@ -47,14 +57,15 @@ do
     local g = world.garrison
     check(GarrisonDB == nil, "(the stub's global table is the env's)")
     check(world.env.GarrisonDB ~= nil, "saved settings were created")
-    is(world.env.GarrisonDB.schema, 1, "schema 1")
+    is(world.env.GarrisonDB.schema, 2, "schema 2")
     check(world.env.GarrisonDB.enabled.capture == true, "defaults filled")
     is(#world.rows(), 0, "no bars outside a battleground")
     check(world.driver.shown == false, "the poll is not running")
     check(world.env.SlashCmdList.GARRISON ~= nil and world.env.SLASH_GARRISON1 == "/garrison", "slash command registered")
     check(world.game.category ~= nil, "settings page registered")
-    check(g.Bars.frame() ~= nil, "frame made")
-    check(g.Bars.frame().mouse == false, "locked: the frame does not take the mouse")
+    check(world.stack().created and named(world, "GarrisonFrame") ~= nil, "the stack's frame made")
+    check(not world.stack().mouse and named(world, "GarrisonFrame").mouse == false, "locked: the frame does not take the mouse")
+    check(g.Bars == nil and g.Page == nil and g.MEDIA == nil, "Garrison draws nothing itself: no Bars, no Page, no media of its own")
     is(#world.printed, 0, "silent")
 end
 
@@ -65,24 +76,25 @@ do
     local slash = world.env.SlashCmdList.GARRISON
     slash("sample")
     check(#world.rows() >= 5, "sample bars shown")
-    check(world.garrison.Bars.frame().mouse == false, "samples alone leave the frame locked")
+    check(not world.stack().mouse, "samples alone leave the frame locked")
     slash("sample")
     is(#world.rows(), 0, "sample bars hidden again")
     slash("unlock")
     check(#world.rows() >= 5, "unlocked: samples show")
-    check(world.garrison.Bars.frame().mouse == true, "and the frame takes the mouse to be dragged")
+    check(world.stack().mouse and world.stack().handleShown, "and the frame takes the mouse to be dragged, by its handle")
     -- dragging saves the position
-    local frame = world.garrison.Bars.frame()
+    local frame = named(world, "GarrisonFrame")
     frame.savedPoint = { "TOPLEFT", nil, "TOPLEFT", 50, -60 }
     frame.scripts.OnDragStop(frame)
-    local pos = world.env.GarrisonDB.pos
+    local pos = world.env.GarrisonDB.layout
     is(pos.point, "TOPLEFT", "dragged point saved"); is(pos.x, 50, "x"); is(pos.y, -60, "y")
     slash("lock")
     local last = W.last(frame, "SetPoint")
     is(last[1], "TOPLEFT", "applied the saved point"); is(last[3], "TOPLEFT", "relative to the same point"); is(last[4], 50, "x applied")
     is(#world.rows(), 0, "locked again: no samples")
     slash("reset")
-    is(world.env.GarrisonDB.pos.point, "TOP", "reset puts the position back")
+    is(world.env.GarrisonDB.layout.point, "TOP", "reset puts the position back")
+    is(W.last(frame, "SetPoint")[1], "TOP", "and the stack goes there")
     slash("bogus"); check(world.printed[#world.printed]:find("/garrison"), "help line")
 end
 
@@ -113,13 +125,12 @@ do
     r = world.find("poi:Iceblood Tower")
     check(r ~= nil, "the tower has a bar after it changed")
     check(r and not unsure(r), "a timed one")
-    is(r and r.row.fill.value ~= nil, true, "its fill has a value")
+    is(r and r.view.fillValue ~= nil, true, "its fill has a value")
     local before = r and r.text
     world.tick(60)
     r = world.find("poi:Iceblood Tower")
     check(r and r.text ~= before, "it counts down (" .. tostring(before) .. " -> " .. tostring(r and r.text) .. ")")
-    local c = r.row.fill.barColor
-    check(c and c[1] > 0.8, "Horde red")
+    is(r.view.fillTone, "FactionHorde", "Horde red")
 
     -- the game gives the seconds left: believed
     game.pois[AV_MAP][1].secondsLeft = 100
@@ -143,9 +154,8 @@ do
     r = world.find("widget:7")
     check(r ~= nil, "the score widget has a bar")
     is(r and r.text, "400  250", "its numbers")
-    check(r.row.fill.shown and r.row.right.shown, "two fills")
-    is(r.row.fill.value, 0.8, "left fill 400/500"); is(r.row.right.value, 0.5, "right fill 250/500")
-    check(W.count(r.row.right, "SetReverseFill") == 1, "the right fill grows leftwards")
+    check(r.view.fillTone == "FactionAlliance" and r.view.rightTone == "FactionHorde", "two fills: the Alliance's and the Horde's")
+    is(r.view.fillValue, 0.8, "left fill 400/500"); is(r.view.rightValue, 0.5, "right fill 250/500")
 
     -- an unknown widget type is skipped quietly; a hidden one too
     game.widgets[#game.widgets + 1] = { id = 8, typeName = "Mystery", info = { text = "x" } }
@@ -295,17 +305,17 @@ do
     local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) } } })
     local world = W.boot(game, src)
     world.boot()
-    local rows = world.garrison.Bars.rows()
-    local first = W.last(rows[1].frame, "SetPoint")
-    is(first[1], "TOPLEFT", "down: the row hangs from the handle's bottom"); is(first[3], "BOTTOMLEFT", "relative to its bottom-left")
-    check(first[5] < 0, "below it")
-    world.env.GarrisonDB.up = true
-    world.garrison.Bars.applyLayout()
-    first = W.last(rows[1].frame, "SetPoint")
-    is(first[1], "BOTTOMLEFT", "up: the row stands on the handle"); is(first[3], "TOPLEFT", "its top"); check(first[5] > 0, "above it")
-    world.env.GarrisonDB.scale = 1.5; world.env.GarrisonDB.width = 300
-    world.garrison.Bars.applyLayout()
-    is(world.garrison.Bars.frame().scale, 1.5, "scale"); is(world.garrison.Bars.frame().width, 300, "width")
+    check(#world.rows() > 0, "(rows to stack)")
+    local s = world.stack()
+    check(s.clamp.bottom < 0 and s.clamp.top == 0, "down: the rows hang below the handle")
+    world.garrison.stack:SetUp(true)
+    s = world.stack()
+    check(s.clamp.top > 0 and s.clamp.bottom == 0, "up: they stand on it")
+    is(world.env.GarrisonDB.layout.up, true, "and that is saved")
+    world.env.GarrisonDB.layout.scale = 1.5; world.env.GarrisonDB.layout.width = 300
+    world.garrison.changed()
+    local frame = named(world, "GarrisonFrame")
+    is(frame.scale, 1.5, "a saved scale is applied"); is(frame.width, 300, "and a width")
 end
 
 -- a capture row: the map icon and a plain fill in the capturing side's colour, for a known time and a limit alike;
@@ -319,25 +329,18 @@ do
     world.fire("AREA_POIS_UPDATED")
     local gy, tower = world.find("poi:Stonehearth Graveyard"), world.find("poi:Iceblood Tower")
     check(gy and tower, "both captures drawn")
-    local icon = gy.row.icon
-    check(icon.shown, "the map icon shows")
-    local tc = W.last(icon, "SetTexCoord")
-    check(tc and math.abs(tc[1] - 0.014) < 1e-9 and math.abs(tc[2] - 0.015) < 1e-9, "the crop of icon 14 on the game's icon sheet")
-    is(W.last(icon, "SetTexture")[1], "Interface/Minimap/POIIcons", "the game's own icon sheet")
-    check(gy.row.holder == nil and gy.row.hatch == nil, "no holder's mark and no stripes")
-    check(gy.row.fill.shown and tower.row.fill.shown, "a known time and a limit both have the plain fill")
-    local strong = W.last(gy.row.fill, "SetStatusBarColor")
-    check(strong[1] > 0.8 and strong[3] < 0.3 and strong[4] > 0.7, "the Horde taking ours: Horde red, at full strength")
-    local limit = W.last(tower.row.fill, "SetStatusBarColor")
-    check(limit[1] > 0.8 and limit[4] > 0.7, "a limit's fill: the same red, the same strength")
+    local icon = gy.view.icon
+    check(icon and math.abs(icon[1] - 0.014) < 1e-9 and math.abs(icon[2] - 0.015) < 1e-9,
+        "the map icon: the crop of icon 14 on the game's icon sheet")
+    is(gy.bar.icon, 14, "(Garrison hands over the icon's index; the crop is the View's)")
+    check(gy.view.fillValue and tower.view.fillValue, "a known time and a limit both have the plain fill")
+    check(gy.view.fillTone == "FactionHorde" and gy.view.fillAlpha == 0.75, "the Horde taking ours: Horde red, at full strength")
+    check(tower.view.fillTone == "FactionHorde" and tower.view.fillAlpha == 0.75, "a limit's fill: the same red, the same strength")
     local losing = world.find("head:losing")
-    check(losing and losing.row.words and losing.row.icon == nil, "a header is a row of words: no icon")
-    is(losing and W.count(losing.row.frame, "SetBackdrop"), 0, "and no frame (none for a look to restyle)")
+    check(losing and not losing.view.framed and losing.view.icon == nil, "a header is a row of words: no icon, no frame")
     local buff = world.find("npcbuff")
-    check(buff.row.words and W.count(buff.row.frame, "SetBackdrop") == 0, "the buff line has no frame either")
-    for _, r in ipairs(world.rows()) do
-        if r.row.frame.mouse then check(false, r.key .. " takes the mouse") end
-    end
+    check(not buff.view.framed, "the buff line has no frame either")
+    check(not world.stack().mouse, "nothing takes the mouse")
     -- the game's own font may not have the "at most" sign: without Swatch's font it is "<"
     local plain = W.boot(inAV({ noMedia = true, pois = { [AV_MAP] = { poi(12, "Iceblood Tower", 12) } } }), src)
     plain.boot()
@@ -345,34 +348,47 @@ do
     check(tower.text:find("^\226\137\164 ") ~= nil, "with it: the sign (" .. tostring(tower.text) .. ")")
 end
 
--- the page
+-- the page: what is on it, and what each control reads and changes (how it looks is the View's: Swatch's test_views)
 do
     local world = W.boot({}, src)
     world.boot()
     local db = world.env.GarrisonDB
-    local panel
-    for _, f in ipairs(world.frames) do if f.name == "GarrisonSettingsPanel" then panel = f end end
-    check(panel ~= nil, "panel made")
-    panel.scripts.OnShow(panel)
-    local checks = {}
-    for _, f in ipairs(world.frames) do if f.kind == "CheckButton" then checks[#checks + 1] = f end end
-    check(#checks >= 6, "checks: 3 kinds, lock, up, minimap")
-    checks[1].checked = false; checks[1].scripts.OnClick(checks[1])
-    is(db.enabled.capture, false, "first check switches capture off")
-    checks[4].checked = false; checks[4].scripts.OnClick(checks[4])
-    is(db.locked, false, "lock check")
+    local page = world.garrison.settingsPage
+    check(page:IsRegistered() and named(world, "GarrisonSettingsPanel") ~= nil, "the page is registered")
+    local names = {}
+    for _, item in ipairs(page:Items()) do names[#names + 1] = item.kind .. ":" .. (item.text or item.label) end
+    is(table.concat(names, ", "), "heading:Bars, check:Capture progress, check:Countdown timers, " ..
+        "check:Score and reinforcements, heading:Layout, check:Lock the position, check:Stack the bars upwards, " ..
+        "slider:Size, slider:Width, button:Show sample bars, heading:Minimap, check:Show the minimap button",
+        "what is on the page, in order")
+    is(control(world, "Size").preset, "Scale", "the size slider's range is Swatch's Scale preset")
+    is(control(world, "Width").preset, "StackWidth", "the width slider's, its StackWidth")
+    local capture = control(world, "Capture progress")
+    is(capture.get(), true, "a kind's switch reads its setting")
+    capture.set(false)
+    is(db.enabled.capture, false, "and changes it")
+    is(capture.get(), false, "and reads it back")
+    control(world, "Lock the position").set(false)
+    is(db.layout.locked, false, "lock check")
     check(#world.rows() >= 5, "unlocking from the page shows samples")
-    checks[5].checked = true; checks[5].scripts.OnClick(checks[5])
-    is(db.up, true, "up check")
-    panel.OnDefault()
-    is(db.enabled.capture, true, "OnDefault resets"); is(db.locked, true, "locked again"); is(db.up, false, "down again")
-    local button
-    for _, f in ipairs(world.frames) do if f.kind == "Button" and f.text == "Show sample bars" then button = f end end
-    check(button ~= nil, "the sample button")
-    button.scripts.OnClick(button)
+    control(world, "Stack the bars upwards").set(true)
+    is(db.layout.up, true, "up check")
+    control(world, "Size").set(1.5)
+    is(db.layout.scale, 1.5, "the size slider")
+    is(control(world, "Size").get(), 1.5, "reads it back")
+    control(world, "Width").set(300)
+    is(db.layout.width, 300, "the width slider")
+    named(world, "GarrisonSettingsPanel").OnDefault()
+    is(db.enabled.capture, true, "Defaults resets"); is(db.layout.locked, true, "locked again"); is(db.layout.up, false, "down again")
+    is(db.layout.scale, 1, "the size back"); is(db.layout.width, 240, "the width back")
+    local sample = control(world, "Show sample bars")
+    sample.onClick()
     check(#world.rows() >= 5, "the button shows samples")
-    button.scripts.OnClick(button)
+    sample.onClick()
     is(#world.rows(), 0, "and hides them")
+    control(world, "Show the minimap button").set(false)
+    is(db.minimap.hide, true, "the minimap switch")
+    is(control(world, "Show the minimap button").get(), false, "reads it back")
     world.garrison.openSettings()
     is(world.opened[1], 42, "openSettings opens the category")
 end
@@ -380,11 +396,55 @@ end
 -- saved settings: wrong types are repaired, a newer schema is left alone
 do
     local world = W.boot({}, src)
-    world.env.GarrisonDB = { schema = 7, scale = "big", enabled = { capture = "yes" }, pos = 5, foo = "kept" }
+    world.env.GarrisonDB = { schema = 7, enabled = { capture = "yes" }, layout = 5, foo = "kept" }
     world.fire("ADDON_LOADED", "Garrison")
     local db = world.env.GarrisonDB
-    is(db.scale, 1, "a wrong type goes back to the default"); is(db.enabled.capture, true, "nested too")
-    is(db.pos.point, "TOP", "a table put where a value was"); is(db.schema, 7, "a newer schema is not lowered"); is(db.foo, "kept", "unknown keys stay")
+    is(db.enabled.capture, true, "a wrong type goes back to the default, nested too")
+    check(type(db.layout) == "table" and db.layout.locked == true, "a table put where a value was")
+    is(db.schema, 7, "a newer schema is not lowered"); is(db.foo, "kept", "unknown keys stay")
+end
+
+-- schema 1 to 2 (Garrison 0.4.0): the stack's place and size move into one layout table, the shape Swatch's View keeps
+do
+    local world = W.boot({}, src)
+    world.env.GarrisonDB = { schema = 1, scale = 1.5, width = 300, up = true, locked = false,
+        pos = { point = "BOTTOMLEFT", rel = "BOTTOMLEFT", x = 120, y = 80 }, minimap = { hide = true, angle = 33 },
+        enabled = { capture = false }, dump = { lines = { "kept" } } }
+    world.fire("ADDON_LOADED", "Garrison")
+    local db = world.env.GarrisonDB
+    is(db.schema, 2, "migrated to schema 2")
+    local L = db.layout
+    check(L.point == "BOTTOMLEFT" and L.rel == "BOTTOMLEFT" and L.x == 120 and L.y == 80, "the position carries over")
+    check(L.scale == 1.5 and L.width == 300 and L.up == true and L.locked == false, "the size, width, direction and lock too")
+    check(db.pos == nil and db.scale == nil and db.width == nil and db.up == nil and db.locked == nil, "the old keys are gone")
+    check(db.minimap.hide == true and db.minimap.angle == 33 and db.enabled.capture == false and db.dump.lines[1] == "kept",
+        "the rest is untouched")
+    world.fire("PLAYER_LOGIN")
+    local frame = named(world, "GarrisonFrame")
+    local p = W.last(frame, "SetPoint")
+    check(p[1] == "BOTTOMLEFT" and p[3] == "BOTTOMLEFT" and p[4] == 120 and p[5] == 80, "the stack is where it was")
+    check(frame.scale == 1.5 and frame.width == 300 and frame.mouse == true, "at its size and width, unlocked")
+end
+
+-- old values edited by hand into nonsense are dropped, and the View puts its own in
+do
+    local world = W.boot({}, src)
+    world.env.GarrisonDB = { schema = 1, scale = "big", width = {}, pos = 5, up = "yes" }
+    world.fire("ADDON_LOADED", "Garrison")
+    world.fire("PLAYER_LOGIN")
+    local L = world.env.GarrisonDB.layout
+    check(L.scale == 1 and L.width == 240 and L.point == "TOP" and L.x == 0 and L.y == -190 and L.up == false
+        and L.locked == true, "the tokens' place and size, locked")
+    check(world.env.GarrisonDB.pos == nil and world.env.GarrisonDB.scale == nil, "and the nonsense gone")
+end
+
+-- a fresh install: the layout is the View's, from Swatch's tokens
+do
+    local world = W.boot({}, src)
+    world.boot()
+    local L = world.env.GarrisonDB.layout
+    check(L.point == "TOP" and L.x == 0 and L.y == -190 and L.scale == 1 and L.width == 240, "a fresh install's layout")
+    is(world.env.GarrisonDB.schema, 2, "at schema 2")
 end
 
 -- another addon's ADDON_LOADED is none of ours
@@ -431,6 +491,12 @@ do
     check(text:find("alliance, assault, graveyard", 1, true), "and how we classify them")
     check(text:find("NO: no reader for this type", 1, true), "an unread widget type is flagged")
     check(text:find("bar poi:Stonehearth Graveyard", 1, true), "the bars drawn")
+    -- the chat: a headline with Garrison's name, then the lines under it, indented, without it
+    local headline
+    for i, line in ipairs(world.printed) do if line:find("dump: ", 1, true) then headline = i end end
+    check(headline and world.printed[headline]:find("^|cff55ff55Garrison|r ") ~= nil, "the dump's headline is Garrison's line")
+    check(headline and world.printed[headline + 1] and world.printed[headline + 1]:find("^  ") ~= nil
+        and not world.printed[headline + 1]:find("Garrison|r", 1, true), "the lines under it are indented, without the name")
     game.pois[AV_MAP][1].name = game.secretString
     world.env.SlashCmdList.GARRISON("dump")
     text = table.concat(world.env.GarrisonDB.dump.lines, "\n")
@@ -538,9 +604,9 @@ do
     local world = W.boot(game, src)
     world.boot()
     local shows, reads = 0, 0
-    local Bars = world.garrison.Bars
-    local show = Bars.show
-    Bars.show = function(...) shows = shows + 1; return show(...) end
+    local g = world.garrison
+    local redraw = g.redraw
+    g.redraw = function(...) shows = shows + 1; return redraw(...) end
     local api = world.env.C_AreaPoiInfo.GetAreaPOIForMap
     world.env.C_AreaPoiInfo.GetAreaPOIForMap = function(...) reads = reads + 1; return api(...) end
     for _ = 1, 120 do -- two seconds at 60 frames a second, with the game saying "changed" all the time
@@ -558,10 +624,10 @@ do
     local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) } } })
     local world = W.boot(game, src)
     world.boot()
-    local Bars = world.garrison.Bars
-    local show = Bars.show
+    local g = world.garrison
+    local redraw = g.redraw
     local broken = true
-    Bars.show = function(...) if broken then error("boom") end return show(...) end
+    g.redraw = function(...) if broken then error("boom") end return redraw(...) end
     world.tick(2)
     is(#world.printed, 1, "one line, not one per tick")
     check(world.printed[1]:find("boom", 1, true) ~= nil, "naming the error")
@@ -656,13 +722,12 @@ do
     local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) } } })
     local world = W.boot(game, src)
     world.boot()
-    local db = world.env.GarrisonDB
-    db.pos.x, db.pos.y = 100, -50
-    db.scale = 1
-    world.garrison.Bars.setScale(2)
-    is(db.pos.x, 50, "x halves when the size doubles"); is(db.pos.y, -25, "and y"); is(db.scale, 2, "scale set")
-    local frame = world.garrison.Bars.frame()
-    world.garrison.Bars.applyLayout()
+    local L = world.env.GarrisonDB.layout
+    L.x, L.y = 100, -50
+    L.scale = 1
+    control(world, "Size").set(2)
+    is(L.x, 50, "x halves when the size doubles"); is(L.y, -25, "and y"); is(L.scale, 2, "scale set")
+    local frame = named(world, "GarrisonFrame")
     local before = W.count(frame, "SetPoint")
     world.tick(3)
     is(W.count(frame, "SetPoint"), before, "redraws do not re-anchor the frame (it may be being dragged)")
@@ -675,14 +740,13 @@ do
     local world = W.boot(game, src)
     world.boot()
     world.tick(1.5)
-    local frame = world.garrison.Bars.frame()
+    local frame = named(world, "GarrisonFrame")
     local c = W.last(frame, "SetClampRectInsets")
     check(c ~= nil, "the clamp insets are set")
     if c then
         is(c[3], 0, "hanging down: no top inset"); check(c[4] < 0, "hanging down: the bottom edge widens")
     end
-    world.env.GarrisonDB.up = true
-    world.garrison.Bars.applyLayout()
+    control(world, "Stack the bars upwards").set(true)
     c = W.last(frame, "SetClampRectInsets")
     check(c[3] > 0 and c[4] == 0, "growing up: the top edge widens")
 end
@@ -728,7 +792,10 @@ do
     local declared, bound, templates = {}, {}, {}
     local atelier = {
         TYPES = {},
-        Declare = function(addon, key, spec) declared[key] = { addon = addon, spec = spec } end,
+        Declare = function(addon, key, spec)
+            check(addon == "Garrison", key .. " is declared as Garrison's, so its saved overrides are still found")
+            declared[key] = { addon = addon, spec = spec }
+        end,
         Bind = function(_, key, object)
             check(declared[key] ~= nil, key .. " is declared before it is bound")
             bound[key] = (bound[key] or 0) + 1
@@ -746,22 +813,23 @@ do
     local rows = #world.rows()
     check(rows >= 1, "bars are drawn with Atelier present")
     local framed = 0
-    for _, row in ipairs(world.garrison.Bars.rows()) do if not row.words then framed = framed + 1 end end
-    check(framed < #world.garrison.Bars.rows(), "(rows of words are drawn too)")
+    for _, r in ipairs(world.rows()) do if r.view.framed then framed = framed + 1 end end
+    check(framed < rows, "(rows of words are drawn too)")
     is(bound.fill, 2 * framed, "each framed row's fill and right half are bound; rows of words are not offered")
     check(templates.sample ~= nil, "the studio sample is offered")
     local before = bound.fill
-    local frame = templates.sample.build({ GetFrameLevel = function() return 1 end })
+    local frame = templates.sample.build(W.newObject("Frame"))
     check(frame ~= nil, "the sample frame builds")
     local samples = 0
     for _, bar in ipairs(world.garrison.Tracker.sample()) do
         if bar.kind ~= "header" and bar.kind ~= "line" then samples = samples + 1 end
     end
     is(bound.fill, before + 2 * samples, "a framed row for each sample bar but the words, each bound twice (fill and right half)")
-    -- without Atelier nothing is declared or bound
-    local plain = W.boot(inAV({}), src)
+    -- without Atelier the bars are drawn all the same
+    local plain = W.boot(inAV({ pois = { [AV_MAP] = { poi(1, "Stables", 4) } } }), src)
     plain.boot()
-    check(plain.garrison.offer ~= nil, "offer exists without Atelier")
+    plain.tick(1.5)
+    check(#plain.rows() >= 1, "without Atelier the bars are drawn all the same")
 end
 
 -- login: one failing step does not stop the others
@@ -770,7 +838,7 @@ do
     world.env.Minimap = nil
     world.fire("ADDON_LOADED", "Garrison")
     world.fire("PLAYER_LOGIN")
-    check(world.garrison.Bars.frame() ~= nil, "no minimap and no settings panel: the bars are made anyway")
+    check(world.stack().created, "no minimap and no settings panel: the bars are made anyway")
 end
 
 --------------------------------------------------------------------------------
@@ -870,13 +938,13 @@ do
     local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) } } })
     local world = W.boot(game, src)
     world.boot()
-    local Bars = world.garrison.Bars
-    local show = Bars.show
-    Bars.show = function() error("boom") end
+    local g = world.garrison
+    local redraw = g.redraw
+    g.redraw = function() error("boom") end
     world.fire("AREA_POIS_UPDATED")
     world.tick(2)
     is(count(world.printed, "could not draw"), 1, "a drawing failure in the event and in the poll: one line in all")
-    Bars.show = show
+    g.redraw = redraw
 
     game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) } } })
     world = W.boot(game, src)
@@ -1135,6 +1203,76 @@ do
     local r = world.find("poi:Gold Mine")
     check(r and not unsure(r), "still a countdown when the game's time goes missing")
     is(r and r.text, "0:40", "counting from the game's last time")
+end
+
+--------------------------------------------------------------------------------
+-- The controllers' wiring: what each control and command hands on (the Views draw; these must ask them to)
+--------------------------------------------------------------------------------
+
+local function spy(world, names)
+    local g, counts = world.garrison, {}
+    for _, name in ipairs(names) do
+        local real = g[name]
+        counts[name] = 0
+        g[name] = function(...) counts[name] = counts[name] + 1; return real(...) end
+    end
+    return counts
+end
+
+-- a changed layout or switch is drawn at once
+do
+    local world = W.boot({}, src)
+    world.boot()
+    is(#world.rows(), 0, "(nothing shown)")
+    world.garrison.sampling = true
+    world.garrison.changed()
+    check(#world.rows() >= 5, "changed() draws again")
+    world.garrison.sampling = false
+end
+
+-- the page's controls and its Defaults
+do
+    local world = W.boot({}, src)
+    world.boot()
+    local counts = spy(world, { "changed", "redraw", "refreshMinimapButton", "resetSettings" })
+    control(world, "Countdown timers").set(false)
+    is(counts.changed, 1, "a kind's switch draws again (changed)")
+    control(world, "Lock the position").set(false)
+    control(world, "Stack the bars upwards").set(true)
+    control(world, "Size").set(1.2)
+    control(world, "Width").set(200)
+    is(counts.redraw - counts.changed, 4, "lock, direction, size and width each draw again")
+    control(world, "Show the minimap button").set(false)
+    local button = named(world, "GarrisonMinimapButton")
+    check(button and not button.shown, "the minimap switch hides the button")
+    local frame = named(world, "GarrisonFrame")
+    frame.savedPoint = { "TOPLEFT", nil, "TOPLEFT", 50, -60 }
+    frame.scripts.OnDragStop(frame)
+    world.garrison.stack:Layout()
+    is(W.last(frame, "SetPoint")[1], "TOPLEFT", "(the stack where it was dragged)")
+    named(world, "GarrisonSettingsPanel").OnDefault()
+    check(counts.resetSettings == 1 and counts.refreshMinimapButton == 1, "Defaults resets and puts the button back")
+    check(button.shown, "the button shows again")
+    is(W.last(frame, "SetPoint")[1], "TOP", "and the stack is placed again (changed)")
+end
+
+-- /garrison: each command refreshes what it changed
+do
+    local world = W.boot({}, src)
+    world.boot()
+    local counts = spy(world, { "refreshSettings", "refreshMinimapButton", "changed", "redraw" })
+    local slash = world.env.SlashCmdList.GARRISON
+    slash("unlock")
+    check(counts.refreshSettings == 1 and counts.redraw >= 1, "unlock: the page's lock reads again, and the bars draw")
+    slash("lock")
+    is(counts.refreshSettings, 2, "lock too")
+    slash("minimap")
+    is(counts.refreshSettings, 3, "minimap: the page's switch reads again")
+    check(not named(world, "GarrisonMinimapButton").shown, "and the button hides")
+    slash("reset")
+    check(counts.refreshSettings == 4 and counts.refreshMinimapButton == 1 and counts.changed >= 1,
+        "reset: the page, the button and the stack all follow")
+    check(named(world, "GarrisonMinimapButton").shown, "the button is back")
 end
 
 print(pass .. " passed, " .. fail .. " failed")

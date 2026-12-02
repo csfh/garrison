@@ -2,9 +2,10 @@
 ## Title: Garrison
 ## Group: Brassware
 ## Notes: Small status bars for the captures, timers and score of a battleground: graveyards, towers and bases being captured (grouped as losing and taking), the battle's start, the NPC buff, flag respawns and the game's own score bars. They show only inside a battleground. A minimap button or /garrison opens the settings; /garrison dump shows what the game says in a match.
-## Version: 0.3.1
+## Version: 0.4.0
 ## IconTexture: Interface\AddOns\Garrison\Media\Garrison
-## OptionalDeps: Swatch, Atelier, Brassware
+## Dependencies: Swatch
+## OptionalDeps: Atelier, Brassware
 ## SavedVariables: GarrisonDB
 ## X-License: MIT
 
@@ -12,9 +13,9 @@ Garrison.lua
 Zones.lua
 Widgets.lua
 Tracker.lua
-Bars.lua
-Atelier.lua
+Display.lua
 Sources.lua
 Dump.lua
-Page.lua
+Settings.lua
 Minimap.lua
+Commands.lua

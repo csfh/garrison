@@ -5,6 +5,10 @@
 --   world.game       what the game says (change it, then fire an event or tick)
 --   world.fire(event, ...)    world.tick(seconds)   advance the clock and run the poll
 --   world.driver, world.events, world.garrison (the addon's namespace), world.printed, world.frames
+--   world.rows()     the rows drawn now (Swatch.Views.BarStack:Rows(), with the bar each came from)
+-- Swatch's tokens and Views (its UI.lua, UIKit.lua and View*.lua, as its toc lists them) are loaded first from
+-- ../swatch/src, as the game loads a dependency first: Garrison draws nothing itself. Swatch's media count as registered
+-- (W.PATHS) unless the test says `noMedia`.
 
 local W = {}
 
@@ -117,11 +121,11 @@ function W.boot(config, addon)
     local env = {
         type = type, pairs = pairs, ipairs = ipairs, pcall = pcall, tostring = tostring, tonumber = tonumber,
         string = string, math = math, table = table, select = select, setmetatable = setmetatable, rawget = rawget,
-        error = error, next = next,
+        error = error, next = next, unpack = unpack, rawset = rawset,
         UIParent = newObject("uiparent"), STANDARD_TEXT_FONT = "STANDARD",
-        CreateFrame = function(kind, name, parent)
+        CreateFrame = function(kind, name, parent, template)
             local frame = newObject(kind, parent)
-            frame.name = name
+            frame.name, frame.template = name, template
             frames[#frames + 1] = frame
             return frame
         end,
@@ -198,9 +202,6 @@ function W.boot(config, addon)
     env.Minimap.GetCenter = function() return 100, 100 end
     env.Minimap.GetEffectiveScale = function() return 1 end
     if game.noSettings then env.Settings = nil end
-    if game.noMedia == nil then
-        env.LibStub = function() return { Fetch = function(_, kind, name) return W.PATHS[kind .. "/" .. name] end } end
-    end
     env._G = env
     env.Brassware = game.brassware -- a fake Brassware, or none
     env.Atelier = game.atelier     -- a fake Atelier api, or none
@@ -231,6 +232,24 @@ function W.boot(config, addon)
     end
     if game.noPois then env.C_AreaPoiInfo = nil end
 
+    -- Swatch first: its tokens and Views, with what Swatch.lua would have registered
+    local swatch = { registered = {} }
+    if game.noMedia == nil then
+        for key, path in pairs(W.PATHS) do
+            local kind, name = key:match("^([^/]+)/(.+)$")
+            swatch.registered[#swatch.registered + 1] = { kind, name, path }
+        end
+    end
+    local swatchDir = addon .. "../../swatch/src/"
+    for line in io.lines(swatchDir .. "Swatch.toc") do
+        local file = line:match("^([%w_]+%.lua)%s*$")
+        if file and (file == "UI.lua" or file == "UIKit.lua" or file:find("^View")) then
+            local chunk = assert(loadfile(swatchDir .. file))
+            setfenv(chunk, env)
+            chunk("Swatch", swatch)
+        end
+    end
+
     -- the addon's files, in the order its toc lists them
     local toc = assert(io.open(addon .. "Garrison.toc", "r"))
     local garrison = {}
@@ -246,7 +265,8 @@ function W.boot(config, addon)
     end
     toc:close()
 
-    local world = { game = game, env = env, garrison = garrison, frames = frames, opened = opened, printed = printed, files = files }
+    local world = { game = game, env = env, garrison = garrison, frames = frames, opened = opened, printed = printed,
+        files = files, swatch = swatch }
     for _, f in ipairs(frames) do
         if f.scripts.OnUpdate and not world.driver then world.driver = f end
         if f.scripts.OnEvent and not world.events then world.events = f end
@@ -267,16 +287,19 @@ function W.boot(config, addon)
             if world.driver.shown then world.driver.scripts.OnUpdate(world.driver, step) end
         end
     end
-    -- the rows the addon shows now, as { label, text, kind } in order
+    -- the rows the stack draws now, in order: { key, kind, label, text (as drawn), bar (the data handed over), view (what
+    -- the View says it drew: fills, colours by token name, icon, height) }
     function world.rows()
         local out = {}
-        local bars = garrison.Bars.shown()
-        local rows = garrison.Bars.rows()
+        local bars = garrison.shown()
+        local drawn = garrison.stack:Rows()
         for i, bar in ipairs(bars) do
-            if rows[i] and rows[i].frame.shown then out[#out + 1] = { key = bar.key, kind = bar.kind, label = rows[i].label.text, text = rows[i].text.text, bar = bar, row = rows[i] } end
+            local d = drawn[i]
+            if d then out[#out + 1] = { key = bar.key, kind = bar.kind, label = d.label, text = d.text, bar = bar, view = d } end
         end
         return out
     end
+    function world.stack() return garrison.stack:State() end
     function world.find(key) for _, r in ipairs(world.rows()) do if r.key == key then return r end end end
     return world
 end

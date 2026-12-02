@@ -126,15 +126,16 @@ function Dump.run()
     end
 
     add("--- bars drawn now")
-    for _, bar in ipairs(Garrison.Bars and Garrison.Bars.shown() or {}) do
-        add(("bar %s  kind=%s label=%s text=%s side=%s"):format(bar.key, bar.kind, fmt(bar.label), fmt(bar.text), tostring(bar.side)))
+    for _, bar in ipairs(Garrison.shown and Garrison.shown() or {}) do
+        add(("bar %s  kind=%s label=%s text=%s%s side=%s"):format(bar.key, bar.kind, fmt(bar.label), fmt(bar.text),
+            bar.bound and " (at most)" or "", tostring(bar.side)))
     end
 
     save("lines", lines)
     Garrison.reply(("dump: %d lines kept in GarrisonDB.dump (written at /reload or logout); %d widgets, %s"):format(#lines, #widgets,
         "icons and seconds left are in the POI lines"))
     -- the headline to the chat, so it is useful at once
-    for i = 1, math.min(6, #lines) do print("  " .. lines[i]) end
+    for i = 1, math.min(6, #lines) do Garrison.replyLine(lines[i]) end
 end
 
 --------------------------------------------------------------------------------
