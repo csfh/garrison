@@ -28,7 +28,7 @@ Garrison.MEDIA = {
 -- Saved in GarrisonDB. `dump` (what /garrison dump wrote) is kept there too but is not a setting.
 Garrison.DEFAULTS = {
     schema = 1, -- the shape of the saved settings (MIGRATIONS below)
-    enabled = { capture = true, timer = true, score = true, owners = true }, -- the page's switches, one per kind of bar
+    enabled = { capture = true, timer = true, score = true }, -- the page's switches, one per kind of bar
     locked = true,                                       -- false: the bars can be dragged (and sample bars show)
     scale = 1,
     width = 240,                                         -- pixels, before the scale
@@ -37,7 +37,11 @@ Garrison.DEFAULTS = {
     minimap = { hide = false, angle = 20 }, -- (Toaster's button sits at 200, Atelier's at 245, Tally's at 290, Automaton's at 320, Tether's at 350)
 }
 
-Garrison.KINDS = { "capture", "timer", "score", "owners" } -- in the page's order
+Garrison.KINDS = { "capture", "timer", "score" } -- in the page's order
+
+-- Our own texture (not Swatch's): the diagonal stripes of a capture whose time is only an upper limit (src/Media; the
+-- client learns of a new file only at a restart, and the bars then show a plain dim fill under it)
+Garrison.STRIPES = "Interface\\AddOns\\Garrison\\Media\\Stripes"
 
 local MIGRATIONS = {}
 

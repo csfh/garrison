@@ -8,6 +8,12 @@ local function check(ok, what) if ok then pass = pass + 1 else fail = fail + 1; 
 local function is(got, want, what) check(got == want, what .. " (got " .. tostring(got) .. ", want " .. tostring(want) .. ")") end
 
 local AV_MAP = 1459
+
+-- the points Garrison has read (the tracker's, in its order), one of them by name, and a capture row whose start was not
+-- seen (an upper limit, or "?" once there is none)
+local function points(world) local t = world.garrison.Sources.tracker(); return t and t.order or {} end
+local function point(world, name) local t = world.garrison.Sources.tracker(); return t and t.objects[name] end
+local function unsure(r) return r ~= nil and (r.bar.bound or r.bar.indeterminate) and true or false end
 local function poi(id, name, texture, extra)
     local p = { id = id, name = name, textureIndex = texture }
     for k, v in pairs(extra or {}) do p[k] = v end
@@ -92,11 +98,12 @@ do
     check(world.driver.shown == true, "in a battleground the poll runs")
     local r = world.find("poi:Stonehearth Graveyard")
     check(r ~= nil, "the assault in progress has a bar")
-    is(r and r.text, "?", "with no time: it was under way when we came")
-    check(r and r.bar.indeterminate, "indeterminate")
-    check(world.find("owners") ~= nil, "and the owners row")
+    is(r and r.text, "\226\137\164 5:01", "with no time: it was under way when we came, so at most its length from now")
+    check(r and r.bar.bound, "an upper limit")
+    is(#points(world), 3, "and every point is read")
     check(world.find("npcbuff") ~= nil, "the NPC buff counts from the match's duration")
-    is(world.find("npcbuff").text, "18:20  x4", "1200 - 100 = 18:20, an Alliance player, no tower down")
+    is(world.find("npcbuff").label, "NPC buff in 18:20", "1200 - 100 = 18:20")
+    is(world.find("npcbuff").text, "4 stacks", "an Alliance player, no tower down")
 
     world.tick(5)
     -- the Horde starts taking the tower: seen as a change between two readings
@@ -105,7 +112,7 @@ do
     world.tick(1.5) -- the poll reads once the dirty flag is up, on the next tick
     r = world.find("poi:Iceblood Tower")
     check(r ~= nil, "the tower has a bar after it changed")
-    check(r and not r.bar.indeterminate, "a timed one")
+    check(r and not unsure(r), "a timed one")
     is(r and r.row.fill.value ~= nil, true, "its fill has a value")
     local before = r and r.text
     world.tick(60)
@@ -120,7 +127,7 @@ do
     world.fire("AREA_POIS_UPDATED")
     world.tick(1.5)
     r = world.find("poi:Stonehearth Graveyard")
-    check(r and not r.bar.indeterminate, "seconds left from the game make the unknown start known")
+    check(r and not unsure(r), "seconds left from the game make the unknown start known")
 
     -- the tower settles
     game.pois[AV_MAP][2].textureIndex = 8
@@ -177,7 +184,7 @@ do
     game.pois[AV_MAP][2].textureIndex = 12
     world.fire("PLAYER_ENTERING_WORLD")
     r = world.find("poi:Iceblood Tower")
-    check(r and r.bar.indeterminate, "re-entering with an assault under way: unknown again, not a full-length bar")
+    check(r and unsure(r), "re-entering with an assault under way: unknown again, not a full-length bar")
 end
 
 -- the map not known yet (a battleground whose maps Zones.lua does not know, 4000): no seeding until it is
@@ -185,16 +192,16 @@ do
     local game = inAV({ noMap = true, pois = { [4000] = { poi(11, "Stonehearth Graveyard", 8) } } })
     local world = W.boot(game, src)
     world.boot()
-    check(world.find("owners") == nil, "no map: no POIs trusted")
+    check(#points(world) == 0, "no map: no POIs trusted")
     game.map = 4000
     world.tick(1.5)
-    check(world.find("owners") ~= nil, "the map arrives: the POIs show without a new event")
+    check(#points(world) > 0, "the map arrives: the POIs show without a new event")
     world.tick(3) -- (past the settle window)
     game.pois[4000][1].textureIndex = 4
     world.fire("AREA_POIS_UPDATED")
     world.tick(1.5)
     local r = world.find("poi:Stonehearth Graveyard")
-    check(r and not r.bar.indeterminate, "the first reading with a map was the seed: a later change is timed")
+    check(r and not unsure(r), "the first reading with a map was the seed: a later change is timed")
 end
 
 -- a mine's own map: the POIs stay on the first map that had any
@@ -206,11 +213,11 @@ do
     game.map = 2000 -- the player walks into a mine whose map has no POIs
     world.fire("ZONE_CHANGED_NEW_AREA")
     world.tick(1.5)
-    check(world.find("owners") ~= nil, "inside a sub-map the home map's POIs are still read")
+    check(#points(world) > 0, "inside a sub-map the home map's POIs are still read")
     game.map = nil; game.pois[2000] = nil
     game.parent = {}
     world.tick(1.5)
-    check(world.find("owners") ~= nil, "and when the player's map is unknown for a moment")
+    check(#points(world) > 0, "and when the player's map is unknown for a moment")
 end
 
 -- a sub-map with POIs of its own, found by walking up from the player's map (on a map Zones.lua does not know)
@@ -219,7 +226,7 @@ do
     game.parent[2000] = 4000
     local world = W.boot(game, src)
     world.boot()
-    check(world.find("owners") ~= nil, "starting inside a sub-map: the parent's POIs are found")
+    check(#points(world) > 0, "starting inside a sub-map: the parent's POIs are found")
     is(world.garrison.Sources.homeMapNow(), 4000, "the parent's map is the one read")
 end
 
@@ -229,7 +236,7 @@ do
     local game = inAV({ noMap = true, pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) } } })
     local world = W.boot(game, src)
     world.boot()
-    check(world.find("owners") ~= nil, "no player map: AV's known map is read")
+    check(#points(world) > 0, "no player map: AV's known map is read")
     local map, why = world.garrison.Sources.homeMapNow()
     is(map, AV_MAP, "the known map"); check(type(why) == "string" and why:find("known", 1, true), "and the dump is told why")
     -- a stale map from before the loading screen, with points of its own, loses to the known map
@@ -237,7 +244,7 @@ do
     world = W.boot(game, src)
     world.boot()
     is(world.garrison.Sources.homeMapNow(), AV_MAP, "a stale map with points loses to the known map")
-    check(world.find("owners") and world.find("owners").bar.items[1].label == "Stonehearth Graveyard", "the battleground's points are shown")
+    is(points(world)[1], "Stonehearth Graveyard", "the battleground's points are read")
 end
 
 -- secrets: dropped, noted once, nothing compared
@@ -273,11 +280,14 @@ do
     local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) } } })
     local world = W.boot(game, src)
     world.boot()
-    check(world.find("owners") ~= nil and world.find("npcbuff") ~= nil, "everything on")
-    world.env.GarrisonDB.enabled.owners = false
+    world.tick(3)
+    game.pois[AV_MAP][1].textureIndex = 4
+    world.fire("AREA_POIS_UPDATED")
+    check(world.find("poi:Stonehearth Graveyard") ~= nil and world.find("npcbuff") ~= nil, "everything on")
+    world.env.GarrisonDB.enabled.capture = false
     world.env.GarrisonDB.enabled.timer = false
     world.tick(1.5)
-    check(world.find("owners") == nil and world.find("npcbuff") == nil, "the switches (kept by reference) take effect")
+    check(world.find("poi:Stonehearth Graveyard") == nil and world.find("npcbuff") == nil, "the switches (kept by reference) take effect")
 end
 
 -- the stack grows up or down
@@ -298,21 +308,51 @@ do
     is(world.garrison.Bars.frame().scale, 1.5, "scale"); is(world.garrison.Bars.frame().width, 300, "width")
 end
 
--- ownership dots and their tooltip
+-- a capture row: the map icon, the holder's mark, a solid fill for a known time, stripes for a limit; headers and the
+-- buff line have no frame; nothing takes the mouse
 do
-    local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 4), poi(12, "Iceblood Tower", 12), poi(13, "Camp", 999) } } })
+    local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 15), poi(12, "Iceblood Tower", 12) } } })
     local world = W.boot(game, src)
     world.boot()
-    local r = world.find("owners")
-    check(r.row.hit.mouse == true, "only the dots row takes the mouse")
-    is(#r.row.dots, 3, "a dot each")
-    local c = r.row.dots[1].vertex
-    check(c and c[3] > 0.9, "Alliance blue"); check(r.row.dots[2].vertex[1] > 0.8, "Horde red")
-    check(r.row.dots[3].vertex[1] == 0.5, "unknown grey")
-    r.row.hit.scripts.OnEnter(r.row.hit)
-    check(W.count(world.env.GameTooltip, "AddDoubleLine") == 3, "the tooltip lists them")
-    local clickRow = world.find("npcbuff")
-    check(clickRow.row.hit.mouse == false, "other rows leave the mouse to the game")
+    world.tick(3)
+    game.pois[AV_MAP][1].textureIndex = 14 -- the Horde takes our graveyard (seen to start)
+    world.fire("AREA_POIS_UPDATED")
+    local gy, tower = world.find("poi:Stonehearth Graveyard"), world.find("poi:Iceblood Tower")
+    check(gy and tower, "both captures drawn")
+    local icon = gy.row.icon
+    check(icon.shown, "the map icon shows")
+    local tc = W.last(icon, "SetTexCoord")
+    check(tc and math.abs(tc[1] - 0.014) < 1e-9 and math.abs(tc[2] - 0.015) < 1e-9, "the crop of icon 14 on the game's icon sheet")
+    is(W.last(icon, "SetTexture")[1], "Interface/Minimap/POIIcons", "the game's own icon sheet")
+    check(gy.row.holder.shown, "the holder's mark shows (we saw the Alliance hold it)")
+    local mark = W.last(gy.row.holder, "SetColorTexture")
+    check(mark and mark[3] > 0.9, "in the Alliance's blue")
+    check(not tower.row.holder.shown, "a point first seen being captured: no holder's mark")
+    check(not gy.row.hatch.shown and gy.row.fill.shown, "a known time: a solid fill, no stripes")
+    check(tower.row.hatch.shown, "a limit: stripes")
+    is(W.last(tower.row.hatch, "SetTexture")[1], world.garrison.STRIPES, "our own stripes texture")
+    local strong = W.last(gy.row.fill, "SetStatusBarColor")
+    check(strong[4] and strong[4] > 0.7, "the enemy taking ours: at full strength")
+    local losing = world.find("head:losing")
+    check(losing and losing.row.words and losing.row.icon == nil, "a header is a row of words: no icon")
+    is(losing and W.count(losing.row.frame, "SetBackdrop"), 0, "and no frame (none for a look to restyle)")
+    local buff = world.find("npcbuff")
+    check(buff.row.words and W.count(buff.row.frame, "SetBackdrop") == 0, "the buff line has no frame either")
+    -- the stripes texture could not be loaded (before a restart): the dim fill alone
+    W.failing = { [world.garrison.STRIPES] = true }
+    local fresh = W.boot(inAV({ pois = { [AV_MAP] = { poi(12, "Iceblood Tower", 12) } } }), src)
+    fresh.boot()
+    W.failing = nil
+    local t2 = fresh.find("poi:Iceblood Tower")
+    check(t2 and not t2.row.hatch.shown and t2.row.fill.shown, "no stripes texture: no stripes, the dim fill shows")
+    for _, r in ipairs(world.rows()) do
+        if r.row.frame.mouse then check(false, r.key .. " takes the mouse") end
+    end
+    -- the game's own font may not have the "at most" sign: without Swatch's font it is "<"
+    local plain = W.boot(inAV({ noMedia = true, pois = { [AV_MAP] = { poi(12, "Iceblood Tower", 12) } } }), src)
+    plain.boot()
+    is(plain.find("poi:Iceblood Tower").text, "< 5:01", "no Swatch font: < instead of the sign")
+    check(tower.text:find("^\226\137\164 ") ~= nil, "with it: the sign (" .. tostring(tower.text) .. ")")
 end
 
 -- the page
@@ -326,13 +366,13 @@ do
     panel.scripts.OnShow(panel)
     local checks = {}
     for _, f in ipairs(world.frames) do if f.kind == "CheckButton" then checks[#checks + 1] = f end end
-    check(#checks >= 7, "checks: 4 kinds, lock, up, minimap")
+    check(#checks >= 6, "checks: 3 kinds, lock, up, minimap")
     checks[1].checked = false; checks[1].scripts.OnClick(checks[1])
     is(db.enabled.capture, false, "first check switches capture off")
-    checks[5].checked = false; checks[5].scripts.OnClick(checks[5])
+    checks[4].checked = false; checks[4].scripts.OnClick(checks[4])
     is(db.locked, false, "lock check")
     check(#world.rows() >= 5, "unlocking from the page shows samples")
-    checks[6].checked = true; checks[6].scripts.OnClick(checks[6])
+    checks[5].checked = true; checks[5].scripts.OnClick(checks[5])
     is(db.up, true, "up check")
     panel.OnDefault()
     is(db.enabled.capture, true, "OnDefault resets"); is(db.locked, true, "locked again"); is(db.up, false, "down again")
@@ -455,11 +495,12 @@ do
     local world = W.boot(game, src)
     world.boot()
     world.tick(1.5)
-    local owners = world.find("owners")
-    check(owners ~= nil, "an icon row reaches the owners row through the client's own getter")
-    is(owners and #owners.bar.items, 2, "the hidden icon is dropped")
-    is(owners and owners.bar.items[1].label, "Held by us", "state 2 uses state 2's tooltip")
-    is(owners and owners.bar.items[2].label, "Assaulted", "state 1 uses state 1's tooltip")
+    local row
+    for _, w in ipairs(world.garrison.Sources.snapshot().widgets) do if w.kind == "icons" then row = w end end
+    check(row ~= nil, "an icon row is read through the client's own getter (not drawn: the ownership row is gone)")
+    is(row and #row.left + #row.right, 2, "the hidden icon is dropped")
+    is(row and row.left[1].tooltip, "Held by us", "state 2 uses state 2's tooltip")
+    is(row and row.right[1].tooltip, "Assaulted", "state 1 uses state 1's tooltip")
     check(world.find("widget:21") == nil, "an IconAndText whose state is Hidden draws nothing")
     check(world.find("widget:22") ~= nil, "a shown one does")
     is(world.garrison.Widgets.getterName("DoubleStateIconRow"), "GetDoubleStateIconRowVisualizationInfo", "getter name without Widget")
@@ -488,16 +529,16 @@ do
     local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) } } })
     local world = W.boot(game, src)
     world.boot()
-    world.env.GarrisonDB.enabled.owners = false
+    world.env.GarrisonDB.enabled.timer = false
     world.env.GarrisonDB.dump = { lines = { "kept" } }
     world.tick(1.5)
-    check(world.find("owners") == nil, "owners off")
+    check(world.find("npcbuff") == nil, "timers off")
     world.env.SlashCmdList.GARRISON("reset")
     world.tick(1.5)
-    check(world.find("owners") ~= nil, "after a reset the page's default (owners on) is what shows")
-    world.env.GarrisonDB.enabled.owners = false
+    check(world.find("npcbuff") ~= nil, "after a reset the page's default (timers on) is what shows")
+    world.env.GarrisonDB.enabled.timer = false
     world.tick(1.5)
-    check(world.find("owners") == nil, "and the switch still works afterwards (the tracker follows the new table)")
+    check(world.find("npcbuff") == nil, "and the switch still works afterwards (the tracker follows the new table)")
     is(world.env.GarrisonDB.dump.lines[1], "kept", "a reset keeps what the dump wrote")
 end
 
@@ -536,7 +577,7 @@ do
     check(world.printed[1]:find("boom", 1, true) ~= nil, "naming the error")
     broken = false
     world.tick(0.5)
-    check(world.find("owners") ~= nil, "and it draws again once it can")
+    check(#points(world) > 0, "and it draws again once it can")
 end
 
 -- secret tables and keys: left out, noted, no error
@@ -547,7 +588,7 @@ do
     world.boot()
     world.tick(1.5)
     check(world.find("note") ~= nil, "a table we may not read: the note")
-    check(world.find("owners") ~= nil and #world.find("owners").bar.items == 1, "the readable point is still drawn")
+    is(#points(world), 1, "the readable point is still read")
     is(#world.printed, 0, "no error")
     world.env.SlashCmdList.GARRISON("dump")
     is(#world.printed >= 1, true, "the dump runs over it")
@@ -563,7 +604,7 @@ do
     game.pois[AV_MAP][1].textureIndex = 4
     world.fire("AREA_POIS_UPDATED"); world.tick(1.5)
     local r = world.find("poi:Stonehearth Graveyard")
-    check(r and not r.bar.indeterminate, "timed after the change")
+    check(r and not unsure(r), "timed after the change")
     world.tick(100)
     game.pois[AV_MAP][1].textureIndex = game.secret
     world.fire("AREA_POIS_UPDATED"); world.tick(1.5)
@@ -583,12 +624,12 @@ do
     world.boot() -- the POI is there, its icon could not be read
     world.env.C_AreaPoiInfo.GetAreaPOIInfo = function() return { name = "Stonehearth Graveyard", textureIndex = game.secret } end
     world.fire("AREA_POIS_UPDATED"); world.tick(1.5)
-    check(world.find("owners") ~= nil, "a point whose icon cannot be read is still listed")
+    check(#points(world) > 0, "a point whose icon cannot be read is still listed")
     world.env.C_AreaPoiInfo.GetAreaPOIInfo = function() return { name = "Stonehearth Graveyard", textureIndex = 4 } end
     world.fire("AREA_POIS_UPDATED"); world.tick(1.5)
     local r = world.find("poi:Stonehearth Graveyard")
-    check(r and r.bar.indeterminate, "icon 4 after an unreadable seed: unknown start, not a fresh 5:00 (shows " .. tostring(r and r.text) .. ")")
-    is(r and r.text, "?", "showing ?")
+    check(r and unsure(r), "icon 4 after an unreadable seed: unknown start, not a fresh 5:00 (shows " .. tostring(r and r.text) .. ")")
+    check(r and r.bar.bound and r.text:find("^\226\137\164 ") ~= nil, "an upper limit (shows " .. tostring(r and r.text) .. ")")
 end
 
 -- the game's own seconds are believed even where our tables know nothing of the icon, and the fill does not snap back
@@ -597,7 +638,7 @@ do
     local world = W.boot(game, src)
     world.boot()
     local r = world.find("poi:Farm")
-    check(r ~= nil and not r.bar.indeterminate, "a timed point in a zone with no icon table still gets a bar")
+    check(r ~= nil and not unsure(r), "a timed point in a zone with no icon table still gets a bar")
     is(r and r.text, "0:40", "with the game's time")
     world.tick(10)
     game.pois[AV_MAP][1].secondsLeft = 30
@@ -614,11 +655,10 @@ do
     local world = W.boot(game, src)
     world.boot()
     world.tick(1.5)
-    check(world.find("owners") == nil, "the continent's points are not the battleground's")
+    is(#points(world), 0, "the continent's points are not the battleground's")
     game.pois[AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) }
     world.fire("AREA_POIS_UPDATED"); world.tick(1.5)
-    local o = world.find("owners")
-    check(o ~= nil and o.bar.items[1].label == "Stonehearth Graveyard", "when the battleground's own points arrive they are the ones read")
+    is(points(world)[1], "Stonehearth Graveyard", "when the battleground's own points arrive they are the ones read")
 end
 
 -- a size change keeps the stack where it is; the position is set when it is changed, not on every redraw
@@ -636,23 +676,6 @@ do
     local before = W.count(frame, "SetPoint")
     world.tick(3)
     is(W.count(frame, "SetPoint"), before, "redraws do not re-anchor the frame (it may be being dragged)")
-end
-
--- the dots that fit
-do
-    local list = {}
-    for i = 1, 24 do list[i] = poi(100 + i, "Point " .. i, 8) end
-    local game = inAV({ pois = { [AV_MAP] = list } })
-    local world = W.boot(game, src)
-    world.boot()
-    world.env.GarrisonDB.width = 160
-    world.garrison.Bars.applyLayout()
-    world.tick(1.5)
-    local o = world.find("owners")
-    local shown = 0
-    for _, d in ipairs(o.row.dots) do if d.shown then shown = shown + 1 end end
-    is(shown, 13, "at 160 px, 13 dots fit (the rest are in the tooltip)")
-    is(#o.bar.items, 24, "the tooltip still has all 24")
 end
 
 -- the clamp to the screen takes the rows in: the bottom edge widens (negative) when the stack hangs down, the top edge
@@ -732,12 +755,19 @@ do
     world.tick(1.5)
     local rows = #world.rows()
     check(rows >= 1, "bars are drawn with Atelier present")
-    is(bound.fill, 2 * #world.garrison.Bars.rows(), "each row's fill and right half are bound")
+    local framed = 0
+    for _, row in ipairs(world.garrison.Bars.rows()) do if not row.words then framed = framed + 1 end end
+    check(framed < #world.garrison.Bars.rows(), "(rows of words are drawn too)")
+    is(bound.fill, 2 * framed, "each framed row's fill and right half are bound; rows of words are not offered")
     check(templates.sample ~= nil, "the studio sample is offered")
     local before = bound.fill
     local frame = templates.sample.build({ GetFrameLevel = function() return 1 end })
     check(frame ~= nil, "the sample frame builds")
-    is(bound.fill, before + 10, "five sample rows, each bound twice (fill and right half)")
+    local samples = 0
+    for _, bar in ipairs(world.garrison.Tracker.sample()) do
+        if bar.kind ~= "header" and bar.kind ~= "line" then samples = samples + 1 end
+    end
+    is(bound.fill, before + 2 * samples, "a framed row for each sample bar but the words, each bound twice (fill and right half)")
     -- without Atelier nothing is declared or bound
     local plain = W.boot(inAV({}), src)
     plain.boot()
@@ -772,7 +802,7 @@ do
     game.pois[AV_MAP][1].textureIndex = 12 -- in the new match the tower has been assaulted for minutes
     world.fire("PLAYER_ENTERING_WORLD")
     local r = world.find("poi:Iceblood Tower")
-    check(r and r.bar.indeterminate, "AV straight into AV: an assault under way is ?, not a full-length bar")
+    check(r and unsure(r), "AV straight into AV: an assault under way is ?, not a full-length bar")
 end
 
 -- Warsong Gulch straight into Twin Peaks (the same zone key): the flag countdown does not come along
@@ -802,7 +832,7 @@ do
     game.instanceID = 2107
     world.fire("ZONE_CHANGED_NEW_AREA")
     local r = world.find("poi:Farm")
-    check(r and r.bar.indeterminate, "Arathi Basin 529 to 2107: the new instance seeds again (?)")
+    check(r and unsure(r), "Arathi Basin 529 to 2107: the new instance seeds again (?)")
 
     game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 8) } } })
     world = W.boot(game, src)
@@ -813,7 +843,7 @@ do
     world.tick(10)
     world.fire("ZONE_CHANGED_NEW_AREA") -- (walking into a cave)
     r = world.find("poi:Stonehearth Graveyard")
-    check(r and not r.bar.indeterminate and r.text == "4:51", "a zone change inside the instance keeps the countdown (shows " .. tostring(r and r.text) .. ")")
+    check(r and not unsure(r) and r.text == "4:51", "a zone change inside the instance keeps the countdown (shows " .. tostring(r and r.text) .. ")")
     world.fire("START_TIMER", 0, 60, 120)
     world.tick(0.5)
     check(world.find("gate") ~= nil, "a gate countdown")
@@ -841,8 +871,8 @@ do
     world.boot()                                   -- the seed, read at the loading screen's frame
     game.pois[AV_MAP][1].textureIndex = 15         -- and in that same frame the Alliance's flag goes up
     world.fire("AREA_POIS_UPDATED")
-    local owners = world.find("owners")
-    is(owners and owners.bar.items[1].side, "alliance", "a reading in the same frame as the seed is not lost")
+    local gy = point(world, "Stonehearth Graveyard")
+    is(gy and gy.side, "alliance", "a reading in the same frame as the seed is not lost")
 end
 
 -- failures: told once in all, and a failed reading keeps the countdowns going
@@ -901,7 +931,7 @@ do
     local world = W.boot(game, src)
     world.boot()
     local lastFill, lastText, steady = nil, nil, true
-    local function seconds(text) local m, sec = text:match("^(%d+):(%d+)"); return m * 60 + sec end
+    local function seconds(text) local m, sec = text:match("(%d+):(%d+)$"); return m * 60 + sec end
     for i = 1, 40 do
         game.time = game.time + (i % 3 == 0 and 0.07 or 0.31) -- reads in events at uneven moments
         world.fire("AREA_POIS_UPDATED")
@@ -909,8 +939,8 @@ do
         local b = world.find("npcbuff")
         if not b then steady = false; break end
         if lastFill and b.bar.fraction > lastFill + 1e-9 then steady = false end
-        if lastText and seconds(b.text) > seconds(lastText) then steady = false end
-        lastFill, lastText = b.bar.fraction, b.text
+        if lastText and seconds(b.label) > seconds(lastText) then steady = false end
+        lastFill, lastText = b.bar.fraction, b.label
     end
     check(steady, "the NPC buff never counts up (last " .. tostring(lastText) .. ")")
 end
@@ -924,7 +954,7 @@ do
     game.pois[AV_MAP][1].textureIndex = 4
     world.fire("AREA_POIS_UPDATED")
     local r = world.find("poi:Stonehearth Graveyard")
-    check(r and r.bar.indeterminate, "a change 1 s after the loading screen: ?, not a full countdown")
+    check(r and unsure(r), "a change 1 s after the loading screen: ?, not a full countdown")
 end
 
 -- a point whose info is secret for one reading mid-countdown: the countdown goes on
@@ -942,7 +972,7 @@ do
     game.pois[AV_MAP][1].secretInfo = nil
     world.fire("AREA_POIS_UPDATED")
     local r = world.find("poi:Stonehearth Graveyard")
-    check(r and not r.bar.indeterminate, "still a countdown after a reading that could not see the point")
+    check(r and not unsure(r), "still a countdown after a reading that could not see the point")
     is(r and r.text, "4:40", "and still counting from its start")
 end
 
@@ -977,7 +1007,7 @@ do
     world.fire("PVP_MATCH_STATE_CHANGED")
     world.tick(0.5)
     check(world.find("poi:Stonehearth Graveyard") == nil, "the match complete: the capture countdown goes")
-    check(world.find("owners") ~= nil, "the owners row stays")
+    is(#points(world), 1, "the points are still read")
 end
 
 -- the watch times every capture, from icon change to icon change, in a list of its own that nothing pushes out
@@ -1040,7 +1070,7 @@ do
     game.pois[AV_MAP][1].secretInfo = nil
     world.fire("AREA_POIS_UPDATED")
     local r = world.find("poi:Stonehearth Graveyard")
-    check(r and not r.bar.indeterminate, "back with the same icon: still a countdown")
+    check(r and not unsure(r), "back with the same icon: still a countdown")
     is(r and r.text, "4:47", "from its start")
 
     -- an instance id that cannot be read at a zone change is not another instance
@@ -1049,7 +1079,7 @@ do
     game.instanceID = 30
     world.fire("ZONE_CHANGED_NEW_AREA")
     r = world.find("poi:Stonehearth Graveyard")
-    check(r and not r.bar.indeterminate, "an unreadable instance id for a moment: the countdown is kept")
+    check(r and not unsure(r), "an unreadable instance id for a moment: the countdown is kept")
 end
 do
     -- Arathi Basin with points on two of its known maps and the player's map not told yet: wait, then take the player's
@@ -1062,7 +1092,7 @@ do
     game.map = 93
     world.tick(1.5)
     is(world.garrison.Sources.homeMapNow(), 93, "the player's map says which")
-    check(world.find("owners") and world.find("owners").bar.items[1].label == "Stables", "and its points are read")
+    is(points(world)[1], "Stables", "and its points are read")
 end
 do
     -- the watch: a change within 2 s of the loading screen is not a capture whose start was seen; two points of one name
@@ -1085,6 +1115,22 @@ do
         "two points of one name in a reading are noted")
 end
 
+-- the side the player is on in this match: the battlefield's (a mixed match), else the character's
+do
+    local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 15) } } })
+    game.team = 0 -- an Alliance character playing for the Horde
+    local world = W.boot(game, src)
+    world.boot()
+    world.tick(3)
+    game.pois[AV_MAP][1].textureIndex = 14 -- the Horde takes the graveyard
+    world.fire("AREA_POIS_UPDATED")
+    check(world.find("head:taking") ~= nil and world.find("head:losing") == nil, "playing for the Horde: the Horde taking it is Taking")
+    game.team = nil
+    game.pois[AV_MAP][1].textureIndex = 4
+    world.fire("AREA_POIS_UPDATED")
+    check(world.find("head:taking") ~= nil, "no battlefield side: the character's (Alliance) and the Alliance taking it is Taking")
+end
+
 -- Arathi Basin: a point only the game times keeps counting through a reading with no time
 do
     local game = inAV({ pois = { [AV_MAP] = { poi(11, "Gold Mine", 16) } } })
@@ -1097,7 +1143,7 @@ do
     game.pois[AV_MAP][1].secondsLeft = nil -- and from then on the game says nothing ("may return nothing")
     world.tick(10)
     local r = world.find("poi:Gold Mine")
-    check(r and not r.bar.indeterminate, "still a countdown when the game's time goes missing")
+    check(r and not unsure(r), "still a countdown when the game's time goes missing")
     is(r and r.text, "0:40", "counting from the game's last time")
 end
 

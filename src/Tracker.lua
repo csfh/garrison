@@ -22,10 +22,21 @@
 --   limited    true when something in the game could not be read (secret in a match)
 -- }
 --
--- bar = { key, kind = "capture" | "timer" | "score" | "owners" | "note", label, text, side, fraction,
---         indeterminate, leftFraction, rightFraction, items }
+-- bar = { key, kind = "capture" | "timer" | "score" | "header" | "line" | "note", label, text, side, fraction,
+--         indeterminate, bound, holder, icon, strong, leftFraction, rightFraction }
 --   fraction: 0..1, how full the bar is (nil: no fill, just the words); `indeterminate`: full but dim, "start unknown";
---   leftFraction/rightFraction: a two-sided bar (the Alliance's side on the left); items (owners): { label, side, state }.
+--   bound: the time is an upper limit ("≤ 3:31"): the capture was under way when Garrison first saw it, so it ends no
+--     later than that sight plus its length; the fill is the least it can have done;
+--   a capture: side = the side capturing it, holder = the side that held it before (when that was seen), icon = its map
+--     icon (AreaPOIInfo.textureIndex), strong = drawn at full strength (the enemy taking ours);
+--   header: a group's title over its captures ("Losing", "Taking"), text = how many; line: words only (the NPC buff);
+--   leftFraction/rightFraction: a two-sided bar (the Alliance's side on the left).
+--
+-- THE ORDER: the gate and the flag countdowns; the captures, in groups seen from the player's side -- "Losing" (the
+-- enemy is taking it) then "Taking" (we are), then "Other" (no side known), each soonest first (an upper limit counts
+-- as its time; no time at all last) -- then the NPC buff, the game's widgets, and the note. With the player's side
+-- unknown, the captures are one list with no headers. When there are more than MAX_BARS, captures are left
+-- out from the end of the list first; the header still counts them all.
 --
 -- THE SEEDING RULE. The first POI reading after a reset (a loading screen or a /reload) only fills the cache and starts
 -- nothing: a POI already being assaulted then gets a bar with no time ("?"), because the game does not say when the
@@ -41,8 +52,7 @@ Tracker.__index = Tracker
 
 local Zones = Garrison.Zones
 
-local MAX_BARS = 14
-local MAX_ITEMS = 24
+local MAX_BARS = 16
 local TIMED_GRACE = 2  -- seconds a countdown the game timed stands past its end while the game says nothing more
 local SETTLE = 2       -- seconds after a point is first seen in which a change of its icon still counts as first sight
 local KEEP_MISSING = 3 -- seconds a point can be out of sight and a change still be timed (and it still be drawn)
@@ -126,8 +136,13 @@ function Tracker:readPois(def, snap, stamp)
             else
                 local lostAt = obj and obj.lostAt
                 if obj then obj.lostAt = nil end
-                -- a time the game gave that is over (and a little): it no longer stands
-                if obj and obj.endsAt and not left and stamp > obj.endsAt + TIMED_GRACE then obj.endsAt = nil end
+                -- A time the game gave that is over (and a little), the icon unchanged: it no longer stands. Our own timing
+                -- takes over if we saw the start; if not, the game and our length disagree, so no limit of ours either:
+                -- "?" until the icon changes.
+                if obj and obj.endsAt and not left and stamp > obj.endsAt + TIMED_GRACE then
+                    obj.endsAt = nil
+                    if not obj.startedAt then obj.latest, obj.noLimit = nil, true end
+                end
                 local side, state, kind = Zones.classify(def, poi)
                 -- the game giving a time left says it is being counted down, whatever icon we do or do not know
                 if left and state ~= "assault" then state, kind = "assault", kind or "timed" end
@@ -141,13 +156,17 @@ function Tracker:readPois(def, snap, stamp)
                     self.objects[key] = obj
                 elseif obj.texture ~= nil and obj.texture ~= texture then
                     -- a change seen between two readings: now, or when it went out of sight not long before
-                    obj.startedAt, obj.endsAt, obj.leftMax = nil, nil, nil
+                    obj.startedAt, obj.endsAt, obj.leftMax, obj.latest, obj.noLimit = nil, nil, nil, nil, nil
                     local at = lostAt or stamp
                     local blind = lostAt and stamp - lostAt > KEEP_MISSING
+                    if blind then obj.holder = nil end -- (who held it may have changed unseen too)
                     if state == "assault" and not blind and at - obj.firstSeen >= SETTLE then obj.startedAt = at end
                 end
                 -- (obj.texture == nil: the first icon we could read at all; we did not see it change, so no start)
                 obj.texture, obj.side, obj.state, obj.kind, obj.id = texture, side, state, kind, poi.id
+                obj.icon = type(poi.textureIndex) == "number" and poi.textureIndex or obj.icon
+                if state == "held" then obj.holder = side end
+                if state == "assault" and obj.holder == side then obj.holder = nil end -- (a side does not take its own)
                 if state == "assault" then
                     if left then
                         obj.endsAt = stamp + left -- the game's own time
@@ -155,8 +174,11 @@ function Tracker:readPois(def, snap, stamp)
                     end
                     -- the length for the fill: ours by kind, else the longest time the game gave
                     obj.duration = Zones.captureSeconds(def, kind) or obj.leftMax
+                    -- Not seen to start: it began no later than this reading, the first to show it being captured (the
+                    -- latest it can have begun), so it ends no later than that plus its length: the upper limit.
+                    if obj.startedAt then obj.latest = nil elseif not (obj.latest or obj.noLimit) then obj.latest = stamp end
                 else
-                    obj.endsAt, obj.startedAt, obj.leftMax, obj.duration = nil, nil, nil, nil
+                    obj.endsAt, obj.startedAt, obj.leftMax, obj.duration, obj.latest, obj.noLimit = nil, nil, nil, nil, nil, nil
                 end
             end
         end
@@ -180,6 +202,16 @@ end
 local function remaining(obj, now)
     if obj.endsAt then return math.max(0, obj.endsAt - now) end
     if obj.startedAt and obj.duration then return math.max(0, obj.duration - (now - obj.startedAt)) end
+    return nil
+end
+
+-- At most this many seconds left (an assault not seen to start), or nil. Once the limit has run out with no icon change,
+-- the length we have for it was wrong (they are reported, not proven: Zones.lua), so it is "?" again, not "≤ 0:00".
+local function upperLimit(obj, now)
+    if obj.latest and obj.duration then
+        local left = obj.latest + obj.duration - now
+        if left > 0 then return left end
+    end
     return nil
 end
 
@@ -225,16 +257,6 @@ local function widgetBar(w)
     return nil
 end
 
-local function iconItems(w, items)
-    for _, entry in ipairs({ { w.left, "alliance" }, { w.right, "horde" } }) do
-        for _, icon in ipairs(entry[1] or {}) do
-            local state = icon.state == 1 and "assault" or icon.state == 2 and "held" or "unknown"
-            local label = icon.tooltip and icon.tooltip:match("^[^\n]+") or "Objective"
-            items[#items + 1] = { label = label, side = entry[2], state = state }
-        end
-    end
-end
-
 function Tracker:update(snap)
     local info = { zone = snap.zone, zoneName = nil, seeded = self.seeded, limited = snap.limited and true or false }
     local def = Zones.def(snap.zone)
@@ -256,15 +278,15 @@ function Tracker:update(snap)
         end
     end
 
-    local bars = {}
     -- the match is over: nothing is being captured any more and nothing respawns (a nil state is not known to be over)
     local over = snap.matchState == "postround" or snap.matchState == "complete"
 
-    -- the gate countdown, and AV's NPC buff
+    -- the gate and the flag countdowns
+    local top = {}
     if snap.gate and on("timer") then
         local left = snap.gate.endsAt - now
         if left > 0 then
-            bars[#bars + 1] = { key = "gate", kind = "timer", label = "Battle begins", side = "neutral",
+            top[#top + 1] = { key = "gate", kind = "timer", label = "Battle begins", side = "neutral",
                 fraction = snap.gate.total and snap.gate.total > 0 and math.min(1, left / snap.gate.total) or nil,
                 text = mmss(left) }
         end
@@ -272,85 +294,104 @@ function Tracker:update(snap)
     if snap.flag and def.flagRespawn and on("timer") and not over then
         local left = snap.flag.endsAt - now
         if left > 0 then
-            bars[#bars + 1] = { key = "flag", kind = "timer", label = "Flag respawns", side = "neutral",
+            top[#top + 1] = { key = "flag", kind = "timer", label = "Flag respawns", side = "neutral",
                 fraction = snap.flag.total and snap.flag.total > 0 and math.min(1, left / snap.flag.total) or nil,
                 text = mmss(left) }
         end
     end
-    -- (from the match's start, so it runs on between readings and through one that has no duration)
+
+    -- after the captures: the NPC buff (AV), from the match's start, so it runs on between readings and through one that
+    -- has no duration; then the game's widgets
+    local bottom = {}
     local buff = def.npcBuff
     if buff and on("timer") and snap.matchState == "engaged" and self.matchStart then -- (engaged: never when over)
         local left = buff.seconds - (now - self.matchStart)
         if left > 0 then
-            local text = mmss(left)
+            local stacks
             local enemy = opposite(snap.faction)
             if enemy then
                 local fallen = 0
                 for _, poi in ipairs(snap.pois or {}) do
                     if buff.destroyed[enemy][poi.id] then fallen = fallen + 1 end
                 end
-                text = text .. "  x" .. math.max(0, buff.stacks - fallen)
+                local n = math.max(0, buff.stacks - fallen)
+                stacks = n == 1 and "1 stack" or (n .. " stacks")
             end
-            bars[#bars + 1] = { key = "npcbuff", kind = "timer", label = "NPC buff", side = "neutral",
-                fraction = left / buff.seconds, text = text }
+            bottom[#bottom + 1] = { key = "npcbuff", kind = "line", label = "NPC buff in " .. mmss(left), text = stacks,
+                side = "neutral", fraction = left / buff.seconds }
+        end
+    end
+    for _, w in ipairs(snap.widgets or {}) do
+        local made = widgetBar(w)
+        if made and made.kind then made = { made } end -- (one bar, or a list of them)
+        for _, bar in ipairs(made or {}) do
+            if on(bar.kind) then bottom[#bottom + 1] = bar end
         end
     end
 
-    -- assaults under way, soonest first
+    -- the captures, in groups seen from the player's side
+    local groups = { losing = {}, taking = {}, other = {} }
     if on("capture") and not over then
-        local list = {}
+        local mine = snap.faction
         for _, key in ipairs(self.order) do
             local obj = self.objects[key]
             if obj and obj.state == "assault" and (obj.duration or obj.endsAt) then
-                list[#list + 1] = { key = key, obj = obj, left = remaining(obj, now) }
-            end
-        end
-        table.sort(list, function(a, b)
-            if (a.left == nil) ~= (b.left == nil) then return a.left ~= nil end
-            if a.left ~= b.left then return a.left < b.left end
-            return a.obj.name < b.obj.name
-        end)
-        for _, entry in ipairs(list) do
-            local obj = entry.obj
-            local bar = { key = "poi:" .. entry.key, kind = "capture", label = obj.name, side = obj.side or "neutral" }
-            if entry.left then
-                bar.fraction = obj.duration and obj.duration > 0 and (1 - entry.left / obj.duration) or 0
-                bar.fraction = math.max(0, math.min(1, bar.fraction))
-                bar.text = mmss(entry.left)
-            else
-                bar.indeterminate, bar.text = true, "?"
-            end
-            bars[#bars + 1] = bar
-        end
-    end
-
-    -- the game's own widgets: score, status bars, timers
-    local items = {}
-    for _, w in ipairs(snap.widgets or {}) do
-        if w.kind == "icons" then
-            iconItems(w, items)
-        else
-            local made = widgetBar(w)
-            if made and made.kind then made = { made } end -- (one bar, or a list of them)
-            for _, bar in ipairs(made or {}) do
-                if on(bar.kind) then bars[#bars + 1] = bar end
+                local left = remaining(obj, now)
+                local limit = not left and upperLimit(obj, now) or nil
+                local attacker = obj.side
+                local group = not (mine and attacker) and "other" or attacker == mine and "taking" or "losing"
+                local bar = { key = "poi:" .. key, kind = "capture", label = obj.name, side = attacker or "neutral",
+                    holder = obj.holder, icon = obj.icon, strong = group ~= "taking" }
+                if left then
+                    bar.fraction = obj.duration and obj.duration > 0 and (1 - left / obj.duration) or 0
+                    bar.text = mmss(left)
+                elseif limit then
+                    bar.bound, bar.fraction, bar.text = true, 1 - limit / obj.duration, "≤ " .. mmss(limit)
+                else
+                    bar.indeterminate, bar.text = true, "?"
+                end
+                if bar.fraction then bar.fraction = math.max(0, math.min(1, bar.fraction)) end
+                local list = groups[group]
+                list[#list + 1] = { bar = bar, sortBy = left or limit, name = obj.name }
             end
         end
     end
-
-    -- who holds what
-    if on("owners") then
-        for _, key in ipairs(self.order) do
-            local obj = self.objects[key]
-            if obj then items[#items + 1] = { label = obj.name, side = obj.side or "neutral", state = obj.state } end
-        end
-        if #items > 0 then
-            while #items > MAX_ITEMS do items[#items] = nil end
-            bars[#bars + 1] = { key = "owners", kind = "owners", label = def.name, side = "neutral", items = items }
-        end
+    local function soonest(a, b)
+        if (a.sortBy == nil) ~= (b.sortBy == nil) then return a.sortBy ~= nil end
+        if a.sortBy and a.sortBy ~= b.sortBy then return a.sortBy < b.sortBy end
+        return a.name < b.name
     end
 
-    while #bars > MAX_BARS do bars[#bars] = nil end
+    -- put together: the top, the groups as far as they fit, the bottom, the note. Each group with captures keeps its
+    -- header (room for the headers is set aside first), and the captures share what is left, from the start of the list.
+    local bars = {}
+    for _, bar in ipairs(top) do bars[#bars + 1] = bar end
+    local room = MAX_BARS - #top - #bottom
+    local mySide, enemySide = snap.faction, opposite(snap.faction)
+    -- (captures with no known side get a neutral "Other" header, so they never read as Taking; with the player's side
+    -- unknown every capture is in that last group, as one list with no headers)
+    local order = { { "losing", "Losing", enemySide }, { "taking", "Taking", mySide }, { "other", mySide and "Other" or nil, "neutral" } }
+    local headers = 0
+    for _, g in ipairs(order) do
+        if g[2] and #groups[g[1]] > 0 then headers = headers + 1 end
+    end
+    local rowRoom = math.max(0, room - headers)
+    for _, g in ipairs(order) do
+        local list = groups[g[1]]
+        if #list > 0 then
+            table.sort(list, soonest)
+            if g[2] and room > 0 then
+                bars[#bars + 1] = { key = "head:" .. g[1], kind = "header", label = g[2], text = tostring(#list), side = g[3] }
+                room = room - 1
+            end
+            for _, entry in ipairs(list) do
+                if rowRoom <= 0 or room <= 0 then break end
+                bars[#bars + 1] = entry.bar
+                rowRoom, room = rowRoom - 1, room - 1
+            end
+        end
+    end
+    for i = 1, math.min(#bottom, MAX_BARS - #bars) do bars[#bars + 1] = bottom[i] end
     if snap.limited then
         bars[#bars + 1] = { key = "note", kind = "note", label = "Some data is hidden in this match", side = "neutral" }
     end
@@ -361,17 +402,18 @@ end
 function Tracker.sample()
     return {
         { key = "s:gate", kind = "timer", label = "Battle begins", side = "neutral", fraction = 0.6, text = "0:36" },
-        { key = "s:gy", kind = "capture", label = "Stonehearth Graveyard", side = "alliance", fraction = 0.7, text = "1:30" },
-        { key = "s:tw", kind = "capture", label = "Iceblood Tower", side = "horde", fraction = 0.25, text = "3:45" },
-        { key = "s:unk", kind = "capture", label = "Frostwolf Graveyard", side = "horde", indeterminate = true, text = "?" },
+        { key = "s:losing", kind = "header", label = "Losing", text = "2", side = "horde" },
+        { key = "s:sh", kind = "capture", label = "Stonehearth Graveyard", side = "horde", holder = "alliance", icon = 14,
+            strong = true, fraction = 0.7, text = "1:30" },
+        { key = "s:db", kind = "capture", label = "Dun Baldar South Bunker", side = "horde", icon = 12, strong = true,
+            bound = true, fraction = 0.3, text = "≤ 3:31" },
+        { key = "s:taking", kind = "header", label = "Taking", text = "2", side = "alliance" },
+        { key = "s:tp", kind = "capture", label = "Tower Point", side = "alliance", holder = "horde", icon = 9,
+            fraction = 0.25, text = "3:45" },
+        { key = "s:fw", kind = "capture", label = "Frostwolf Graveyard", side = "alliance", icon = 4, indeterminate = true,
+            text = "?" },
+        { key = "s:buff", kind = "line", label = "NPC buff in 11:53", text = "2 stacks", side = "neutral" },
         { key = "s:score", kind = "score", label = "Reinforcements", side = "neutral", leftFraction = 0.8, rightFraction = 0.55,
             text = "400  275" },
-        { key = "s:owners", kind = "owners", label = "Sample", side = "neutral", items = {
-            { label = "Stonehearth Graveyard", side = "alliance", state = "held" },
-            { label = "Iceblood Tower", side = "horde", state = "assault" },
-            { label = "Frostwolf Graveyard", side = "horde", state = "held" },
-            { label = "Dun Baldar North Bunker", side = "alliance", state = "held" },
-            { label = "Unknown", side = "neutral", state = "unknown" },
-        } },
     }
 end

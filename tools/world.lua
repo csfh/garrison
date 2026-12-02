@@ -58,6 +58,9 @@ function W.newObject(kind, parent)
                 local p = t.savedPoint
                 if p then return p[1], p[2], p[3], p[4], p[5] end
                 return "CENTER", nil, "CENTER", 0, 0
+            elseif name == "SetTexture" then
+                if W.failing and W.failing[a] then return false end -- (a file the test says the client cannot load)
+                return true
             elseif name == "GetStatusBarTexture" then
                 local edge = rawget(t, "edge") or W.newObject("texture")
                 rawset(t, "edge", edge)
@@ -131,6 +134,11 @@ function W.boot(config, addon)
         canaccesstable = function(value) return value ~= game.secretTable end,
         GetInstanceInfo = function() return "Alterac Valley", "pvp", 0, "", 40, 0, false, game.instanceID end,
         UnitFactionGroup = function() return game.faction end,
+        -- the side in this match (0 the Horde, 1 the Alliance), when a test sets one; else nothing, as outside a match
+        GetBattlefieldArenaFaction = function() return game.team end,
+        IsActiveBattlefieldArena = function() return false end,
+        -- an icon's place on the game's POI icon sheet: a made-up crop per index, so a test can see the right one was asked
+        C_Minimap = { GetPOITextureCoords = function(index) return index / 1000, (index + 1) / 1000, 0, 0.1 end },
         Enum = {
             UIWidgetVisualizationType = TYPES,
             PvPMatchState = { Inactive = 0, Waiting = 1, StartUp = 2, Engaged = 3, PostRound = 4, Complete = 5 },
@@ -141,6 +149,7 @@ function W.boot(config, addon)
         C_RestrictedActions = { IsAddOnRestrictionActive = function() return game.restricted or false end },
         C_PvP = {
             IsBattleground = function() return game.isBattleground end,
+            IsPVPMap = function() return game.isBattleground end,
             GetActiveMatchState = function() return game.matchState end,
             -- whole seconds, like the game's time_t: from matchStartedAt when the test sets one
             GetActiveMatchDuration = function()

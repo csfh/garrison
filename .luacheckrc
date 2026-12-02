@@ -15,6 +15,7 @@ globals = {
 read_globals = {
     "Atelier", -- (another addon's, optional)
     "C_AreaPoiInfo",
+    "C_Minimap",
     "C_Map",
     "C_PvP",
     "C_RestrictedActions",
@@ -22,10 +23,12 @@ read_globals = {
     "CreateFrame",
     "Enum",
     "GameTooltip",
+    "GetBattlefieldArenaFaction",
     "GetCursorPosition",
     "GetInstanceInfo",
     "GetMinimapShape",
     "GetTime",
+    "IsActiveBattlefieldArena",
     "LibStub",
     "Minimap",
     "MinimalSliderWithSteppersMixin",

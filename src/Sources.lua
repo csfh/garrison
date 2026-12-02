@@ -280,8 +280,16 @@ local function matchDuration()
     return type(value) == "number" and value or nil
 end
 
+-- The side the player is on in this match. As Blizzard's own GetPlayerFactionGroup (Timer.lua): on a PvP map other than
+-- an arena, the battlefield's own side (GetBattlefieldArenaFaction: 0 the Horde, 1 the Alliance), which can differ from
+-- the character's in a mixed match; else the character's faction.
 local function faction()
-    local name = readable(call(UnitFactionGroup, "player"))
+    local name
+    if readable(call(C_PvP and C_PvP.IsPVPMap)) == true and readable(call(IsActiveBattlefieldArena)) ~= true then
+        local index = readable(call(GetBattlefieldArenaFaction))
+        if index == 0 then name = "Horde" elseif index == 1 then name = "Alliance" end
+    end
+    name = name or readable(call(UnitFactionGroup, "player"))
     if name == "Alliance" then return "alliance" elseif name == "Horde" then return "horde" end
     return nil
 end

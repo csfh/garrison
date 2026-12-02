@@ -7,15 +7,18 @@
 --   Bars.setScale(scale)       a new size, the stack staying where it is on the screen
 --
 -- The frame is a small handle with the rows hanging from it (below it, or above it when the stack grows upwards). The
--- handle only shows while the stack is unlocked, and only then can it be dragged; locked, nothing of ours takes the mouse
--- except an ownership row's dots, which show a tooltip. Nothing of the game's is hooked or moved: this is a frame of
--- ours on UIParent, and it only ever reads the game (Sources.lua).
+-- handle only shows while the stack is unlocked, and only then can it be dragged; locked, nothing of ours takes the
+-- mouse. Nothing of the game's is hooked or moved: this is a frame of ours on UIParent, and it only ever reads the game
+-- (Sources.lua).
 --
--- A row, left to right: the label, the time or count; behind them the fill (one side's colour), or two fills for a
--- two-sided score (the Alliance's grows from the left edge, the Horde's from the right edge, each to the middle), or the
--- little dots of an ownership row.
+-- A capture row, left to right: a thin mark in the colour of the side that held the point (when that was seen), the
+-- point's own map icon (the game's icon sheet, as its map draws it), the name, the time. Behind them the fill, in the
+-- capturing side's colour: solid for a time we know, at full strength when the enemy is taking it and softer when our
+-- side is; striped over a dim fill when the time is only an upper limit ("≤"); dim and full for "?". A timer or a score
+-- row is the same without the icon; a two-sided score has the Alliance's fill from the left edge and the Horde's from
+-- the right, each to the middle. A group's header and the NPC buff's line are words only, with no frame.
 -- The look follows Tally's: Swatch's fill, trough, bevel, gloss and glint when it is installed, plain Blizzard
--- textures until then (the client only learns of Swatch's files at a restart).
+-- textures until then (the client only learns of Swatch's files, and of our stripes, at a restart).
 
 local _, Garrison = ...
 local Bars = {}
@@ -25,10 +28,11 @@ local FALLBACK_FILL = "Interface\\TargetingFrame\\UI-StatusBar"
 local FALLBACK_SPARK = "Interface\\CastingBar\\UI-CastingBar-Spark"
 local FALLBACK_BORDER = "Interface\\Tooltips\\UI-Tooltip-Border"
 local BACKING = "Interface\\Tooltips\\UI-Tooltip-Background"
-local DOT = "Interface\\Buttons\\WHITE8X8"
+local POI_ICONS = "Interface/Minimap/POIIcons" -- the game's map icon sheet (Blizzard's SharedMapPoiTemplates)
 
-local ROW_HEIGHT, SMALL_HEIGHT, GAP, HANDLE_HEIGHT = 16, 14, 3, 14
-local DOT_SIZE, DOT_GAP = 8, 3
+local ROW_HEIGHT, SMALL_HEIGHT, HEADER_HEIGHT, GAP, HANDLE_HEIGHT = 18, 14, 12, 3, 14
+local ICON_SIZE = 14
+local BORDER = { 0.17, 0.19, 0.25 } -- one quiet frame for every row: the colour is in the fill
 
 -- side -> colour. "unknown" and "neutral" are for what we cannot tell.
 local COLORS = {
@@ -38,16 +42,33 @@ local COLORS = {
     unknown = { 0.50, 0.50, 0.56 },
 }
 Bars.COLORS = COLORS
-
-local STATE_WORDS = { held = "held", assault = "being captured", unknown = "unknown" }
-local SIDE_WORDS = { alliance = "Alliance", horde = "Horde", neutral = "no side known" }
+local GOLD_TEXT = { 0.89, 0.81, 0.56 }
+local MUTED_TEXT = { 0.56, 0.58, 0.65 }
+local LIMIT_TEXT = { 0.77, 0.78, 0.83 } -- an upper limit's time: a shade off white
+local WHITE = { 1, 1, 1 }
+local AT_MOST = "\226\137\164" -- "≤" in UTF-8: only our font (Swatch's Fira Sans) is sure to have it
 
 local container, handle
-local rows = {}
+local rows = {}    -- the framed rows (captures, timers, scores, the note), pooled
+local texts = {}   -- the rows of words only (a group's header, the NPC buff's line), pooled apart: no frame to restyle
+local drawn = {}   -- the row of each bar last drawn, in order
 local shown = {}   -- the list last drawn
 local textures = {} -- the media found (kind -> path), looked up once the frame is made
 
 local function color(side) return COLORS[side] or COLORS.neutral end
+
+-- The place of a map icon on the game's icon sheet, or nil (no such call, a secret, an index it does not know).
+local function iconCoords(index)
+    if type(index) ~= "number" or not (C_Minimap and C_Minimap.GetPOITextureCoords) then return nil end
+    local ok, x1, x2, y1, y2 = pcall(C_Minimap.GetPOITextureCoords, index)
+    if not ok then return nil end
+    for _, v in ipairs({ x1, x2, y1, y2 }) do
+        if type(v) ~= "number" or Garrison.secret(v) then return nil end
+    end
+    if x1 == x2 or y1 == y2 then return nil end
+    return x1, x2, y1, y2
+end
+Bars.iconCoords = iconCoords
 
 --------------------------------------------------------------------------------
 -- One row
@@ -59,7 +80,7 @@ local function buildRow(parent)
     frame:SetFrameLevel(parent:GetFrameLevel() + 1)
     frame:SetBackdrop({ bgFile = BACKING, insets = { left = 0, right = 0, top = 0, bottom = 0 } })
     frame:SetBackdropColor(0.04, 0.04, 0.06, 0.92)
-    local row = { frame = frame, dots = {} }
+    local row = { frame = frame }
 
     local function inset(region, left, right)
         region:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", left or 1, 2)
@@ -91,6 +112,15 @@ local function buildRow(parent)
     overlay:SetBackdrop({ edgeFile = textures.border or FALLBACK_BORDER, edgeSize = textures.border and 8 or 10 })
     row.overlay = overlay
 
+    -- an upper limit's stripes: over the fill, under the gloss and the words (a texture of ours, tinted per side)
+    row.hatch = overlay:CreateTexture(nil, "BACKGROUND", nil, 0)
+    row.hatch:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+    row.hatch:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 1, 2)
+    row.hatchLoaded = row.hatch:SetTexture(Garrison.STRIPES, "REPEAT", "REPEAT") ~= false -- (no stripes: the dim fill alone)
+    row.hatch:SetHorizTile(true)
+    row.hatch:SetVertTile(true)
+    row.hatch:Hide()
+
     row.gloss = overlay:CreateTexture(nil, "BACKGROUND", nil, 1)
     if textures.gloss then
         row.gloss:SetTexture(textures.gloss)
@@ -108,90 +138,120 @@ local function buildRow(parent)
     row.spark:SetBlendMode("ADD")
     row.spark:Hide()
 
+    -- the side that held it: a thin mark at the left edge
+    row.holder = overlay:CreateTexture(nil, "ARTWORK", nil, 1)
+    row.holder:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+    row.holder:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 1, 1)
+    row.holder:SetWidth(2)
+    row.holder:Hide()
+
+    -- the point's map icon
+    row.icon = overlay:CreateTexture(nil, "ARTWORK", nil, 3)
+    row.icon:SetSize(ICON_SIZE, ICON_SIZE)
+    row.icon:SetPoint("LEFT", frame, "LEFT", 5, 0)
+    row.icon:SetTexture(POI_ICONS)
+    row.icon:Hide()
+
     row.label = overlay:CreateFontString(nil, "OVERLAY")
     row.text = overlay:CreateFontString(nil, "OVERLAY")
-    row.text:SetPoint("RIGHT", frame, "RIGHT", -6, 0)
     row.text:SetJustifyH("RIGHT")
-    row.label:SetPoint("LEFT", frame, "LEFT", 6, 0)
-    row.label:SetPoint("RIGHT", row.text, "LEFT", -6, 0)
     row.label:SetJustifyH("LEFT")
     local font = textures.font or STANDARD_TEXT_FONT
     for _, fs in ipairs({ row.label, row.text }) do
         if fs:SetFont(font, 10, "THICKOUTLINE") == false then fs:SetFont(STANDARD_TEXT_FONT, 10, "THICKOUTLINE") end -- (a font the client cannot load)
         fs:SetWordWrap(false)
-        fs:SetTextColor(1, 1, 1)
         fs:SetShadowColor(0, 0, 0, 1)
         fs:SetShadowOffset(1, -1)
     end
-    row.label:SetTextColor(0.92, 0.92, 0.96)
-
-    -- an ownership row's dots, and the tooltip over them
-    row.hit = CreateFrame("Frame", nil, overlay)
-    row.hit:SetAllPoints(frame)
-    row.hit:SetScript("OnEnter", function(self)
-        local bar = self.bar
-        if not (bar and bar.items) then return end
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(bar.label or "", 1, 1, 1)
-        for _, item in ipairs(bar.items) do
-            local c = color(item.side)
-            GameTooltip:AddDoubleLine(item.label or "", (SIDE_WORDS[item.side] or "") .. ", " .. (STATE_WORDS[item.state] or ""),
-                c[1], c[2], c[3], 0.8, 0.8, 0.85)
-        end
-        GameTooltip:Show()
-    end)
-    row.hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    row.hit:EnableMouse(false)
-    if Garrison.offer then Garrison.offer(row) end -- (Atelier.lua: the parts, to restyle)
+    if Garrison.offer then Garrison.offer(row) end -- (Atelier.lua: the parts, to restyle; not the icon or the stripes)
     return row
 end
 
-local function dot(row, i)
-    local d = row.dots[i]
-    if not d then
-        d = row.overlay:CreateTexture(nil, "ARTWORK", nil, 1)
-        d:SetTexture(DOT)
-        d:SetSize(DOT_SIZE, DOT_SIZE)
-        row.dots[i] = d
+-- A row of words only: a group's header ("Losing  4") or the NPC buff's line. A plain frame with no backdrop, and not
+-- offered to Atelier, so no look can put a frame around it.
+local function buildText(parent)
+    parent = parent or container
+    local frame = CreateFrame("Frame", nil, parent)
+    frame:SetFrameLevel(parent:GetFrameLevel() + 1)
+    local row = { frame = frame, words = true }
+    row.label = frame:CreateFontString(nil, "OVERLAY")
+    row.text = frame:CreateFontString(nil, "OVERLAY")
+    row.label:SetPoint("LEFT", frame, "LEFT", 2, 0)
+    row.label:SetPoint("RIGHT", row.text, "LEFT", -6, 0)
+    row.label:SetJustifyH("LEFT")
+    row.text:SetPoint("RIGHT", frame, "RIGHT", -2, 0)
+    row.text:SetJustifyH("RIGHT")
+    local font = textures.font or STANDARD_TEXT_FONT
+    for _, fs in ipairs({ row.label, row.text }) do
+        if fs:SetFont(font, 10, "THICKOUTLINE") == false then fs:SetFont(STANDARD_TEXT_FONT, 10, "THICKOUTLINE") end
+        fs:SetWordWrap(false)
+        fs:SetShadowColor(0, 0, 0, 1)
+        fs:SetShadowOffset(1, -1)
     end
-    return d
+    return row
+end
+
+local function drawText(row, bar)
+    row.frame:SetHeight(bar.kind == "header" and HEADER_HEIGHT or SMALL_HEIGHT)
+    row.label:SetText(bar.label or "")
+    row.text:SetText(bar.text or "")
+    if bar.kind == "header" then
+        -- a group's title in its side's colour, lightened to read on the dark; its count muted
+        local c = color(bar.side)
+        row.label:SetTextColor(c[1] * 0.55 + 0.45, c[2] * 0.55 + 0.45, c[3] * 0.55 + 0.45)
+        row.text:SetTextColor(MUTED_TEXT[1], MUTED_TEXT[2], MUTED_TEXT[3])
+    else
+        row.label:SetTextColor(GOLD_TEXT[1], GOLD_TEXT[2], GOLD_TEXT[3])
+        row.text:SetTextColor(GOLD_TEXT[1], GOLD_TEXT[2], GOLD_TEXT[3])
+    end
+end
+
+local function wordsOnly(bar) return bar.kind == "header" or bar.kind == "line" end
+
+local function full(region, frame)
+    region:ClearAllPoints()
+    region:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 1, 2)
+    region:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -2, -1)
 end
 
 local function drawRow(row, bar)
+    local kind = bar.kind
     local c = color(bar.side)
-    row.hit.bar = bar
-    local owners = bar.kind == "owners"
-    local note = bar.kind == "note"
+    row.frame:SetHeight(kind == "note" and SMALL_HEIGHT or ROW_HEIGHT)
+    row.overlay:SetBackdropBorderColor(BORDER[1], BORDER[2], BORDER[3], 0.9)
 
-    row.frame:SetHeight((owners or note) and SMALL_HEIGHT or ROW_HEIGHT)
-    row.overlay:SetBackdropBorderColor(c[1], c[2], c[3], 0.9)
-    row.hit:EnableMouse(owners)
-    row.label:SetText(owners and "" or bar.label or "")
-    row.text:SetText(bar.text or "")
-    row.label:SetTextColor(note and 0.75 or 0.92, note and 0.65 or 0.92, note and 0.45 or 0.96)
+    -- the map icon, and the side that held it
+    local x1, x2, y1, y2
+    if kind == "capture" then x1, x2, y1, y2 = iconCoords(bar.icon) end
+    if x1 then row.icon:SetTexCoord(x1, x2, y1, y2); row.icon:Show() else row.icon:Hide() end
+    local held = kind == "capture" and bar.holder and COLORS[bar.holder]
+    if held then row.holder:SetColorTexture(held[1], held[2], held[3], 1); row.holder:Show() else row.holder:Hide() end
 
-    -- dots
-    local used = 0
-    if owners then
-        local fit = math.max(1, math.floor((row.frame:GetWidth() - 12 + DOT_GAP) / (DOT_SIZE + DOT_GAP))) -- (the tooltip lists all)
-        for i, item in ipairs(bar.items or {}) do
-            if i > fit then break end
-            local d = dot(row, i)
-            local dc = item.state == "unknown" and COLORS.unknown or color(item.side)
-            d:ClearAllPoints()
-            d:SetPoint("LEFT", row.frame, "LEFT", 6 + (i - 1) * (DOT_SIZE + DOT_GAP), 0)
-            d:SetVertexColor(dc[1], dc[2], dc[3], item.state == "assault" and 0.5 or 1)
-            d:Show()
-            used = i
-        end
+    -- the words
+    row.text:ClearAllPoints()
+    row.text:SetPoint("RIGHT", row.frame, "RIGHT", -6, 0)
+    row.label:ClearAllPoints()
+    row.label:SetPoint("LEFT", row.frame, "LEFT", x1 and (ICON_SIZE + 9) or 6, 0)
+    row.label:SetPoint("RIGHT", row.text, "LEFT", -6, 0)
+    row.label:SetText(bar.label or "")
+    local text = bar.text or ""
+    if not textures.font then text = text:gsub(AT_MOST, "<") end -- (the game's own font may lack the sign)
+    row.text:SetText(text)
+    if kind == "note" then
+        row.label:SetTextColor(GOLD_TEXT[1], GOLD_TEXT[2], GOLD_TEXT[3])
+        row.text:SetTextColor(GOLD_TEXT[1], GOLD_TEXT[2], GOLD_TEXT[3])
+    else
+        row.label:SetTextColor(0.94, 0.94, 0.97)
+        local t = bar.bound and LIMIT_TEXT or WHITE
+        row.text:SetTextColor(t[1], t[2], t[3])
     end
-    for i = used + 1, #row.dots do row.dots[i]:Hide() end
 
-    -- fills
+    -- the fills
     row.spark:Hide()
-    row.fill:Hide(); row.right:Hide()
-    if owners or note then return end
+    row.fill:Hide(); row.right:Hide(); row.hatch:Hide()
+    if kind == "note" then return end
     local width = row.frame:GetWidth()
+    local strength = kind ~= "capture" and 1 or bar.strong and 0.75 or 0.45 -- the enemy taking ours, at full strength
     if bar.leftFraction then
         row.fill:ClearAllPoints()
         row.fill:SetPoint("BOTTOMLEFT", row.frame, "BOTTOMLEFT", 1, 2)
@@ -203,15 +263,21 @@ local function drawRow(row, bar)
         row.fill:SetStatusBarColor(a[1], a[2], a[3]); row.fill:SetValue(bar.leftFraction); row.fill:Show()
         row.right:SetStatusBarColor(h[1], h[2], h[3]); row.right:SetValue(bar.rightFraction or 0); row.right:Show()
     elseif bar.indeterminate then
-        row.fill:ClearAllPoints()
-        row.fill:SetPoint("BOTTOMLEFT", row.frame, "BOTTOMLEFT", 1, 2)
-        row.fill:SetPoint("TOPRIGHT", row.frame, "TOPRIGHT", -2, -1)
-        row.fill:SetStatusBarColor(c[1], c[2], c[3], 0.3); row.fill:SetValue(1); row.fill:Show()
+        full(row.fill, row.frame)
+        row.fill:SetStatusBarColor(c[1], c[2], c[3], 0.15); row.fill:SetValue(1); row.fill:Show()
+    elseif bar.bound and bar.fraction then
+        -- the least it can have done: a dim fill (what shows if the stripes cannot load) with the stripes over it
+        full(row.fill, row.frame)
+        row.fill:SetStatusBarColor(c[1], c[2], c[3], 0.2); row.fill:SetValue(bar.fraction); row.fill:Show()
+        local w = (width or 0) - 3
+        if w > 0 and bar.fraction > 0 then
+            row.hatch:SetWidth(math.max(1, w * bar.fraction))
+            row.hatch:SetVertexColor(c[1], c[2], c[3], bar.strong and 0.6 or 0.4)
+            row.hatch:SetShown(row.hatchLoaded)
+        end
     elseif bar.fraction then
-        row.fill:ClearAllPoints()
-        row.fill:SetPoint("BOTTOMLEFT", row.frame, "BOTTOMLEFT", 1, 2)
-        row.fill:SetPoint("TOPRIGHT", row.frame, "TOPRIGHT", -2, -1)
-        row.fill:SetStatusBarColor(c[1], c[2], c[3], 1); row.fill:SetValue(bar.fraction); row.fill:Show()
+        full(row.fill, row.frame)
+        row.fill:SetStatusBarColor(c[1], c[2], c[3], strength); row.fill:SetValue(bar.fraction); row.fill:Show()
         local edge = row.fill:GetStatusBarTexture()
         if edge and bar.fraction > 0.002 and bar.fraction < 0.998 and width and width > 0 then
             row.spark:ClearAllPoints()
@@ -247,18 +313,15 @@ function Bars.stack()
     if not container then return end
     local db = settings()
     local y = 0
-    for _, row in ipairs(rows) do
-        row.used = row.frame:IsShown()
-        if row.used then
-            row.frame:ClearAllPoints()
-            row.frame:SetWidth(db.width)
-            if db.up then
-                row.frame:SetPoint("BOTTOMLEFT", container, "TOPLEFT", 0, GAP + y)
-            else
-                row.frame:SetPoint("TOPLEFT", container, "BOTTOMLEFT", 0, -(GAP + y))
-            end
-            y = y + row.frame:GetHeight() + GAP
+    for _, row in ipairs(drawn) do
+        row.frame:ClearAllPoints()
+        row.frame:SetWidth(db.width)
+        if db.up then
+            row.frame:SetPoint("BOTTOMLEFT", container, "TOPLEFT", 0, GAP + y)
+        else
+            row.frame:SetPoint("TOPLEFT", container, "BOTTOMLEFT", 0, -(GAP + y))
         end
+        y = y + row.frame:GetHeight() + GAP
     end
     -- the rows hang outside the frame, so the clamp to the screen takes them in too. An inset moves the clamp edge the way
     -- an anchor offset moves it: the bottom edge widens with a negative value, the top edge with a positive one (the
@@ -314,35 +377,50 @@ end
 
 function Bars.hide()
     for _, row in ipairs(rows) do row.frame:Hide() end
-    shown = {}
+    for _, row in ipairs(texts) do row.frame:Hide() end
+    shown, drawn = {}, {}
     if container then Bars.stack() end
 end
 
 -- The rows for `bars`, a row each, reusing what is there.
 function Bars.show(bars)
     if not container then return end
-    shown = bars or {}
+    shown, drawn = bars or {}, {}
+    local framed, words = 0, 0
+    local width = settings().width
     for i, bar in ipairs(shown) do
-        rows[i] = rows[i] or buildRow()
-        rows[i].frame:Show()
-        rows[i].frame:SetWidth(settings().width)
-        drawRow(rows[i], bar)
+        local row
+        if wordsOnly(bar) then
+            words = words + 1
+            texts[words] = texts[words] or buildText()
+            row = texts[words]
+        else
+            framed = framed + 1
+            rows[framed] = rows[framed] or buildRow()
+            row = rows[framed]
+        end
+        row.frame:Show()
+        row.frame:SetWidth(width)
+        if row.words then drawText(row, bar) else drawRow(row, bar) end
+        drawn[i] = row
     end
-    for i = #shown + 1, #rows do rows[i].frame:Hide() end
+    for i = framed + 1, #rows do rows[i].frame:Hide() end
+    for i = words + 1, #texts do texts[i].frame:Hide() end
     Bars.stack()
 end
 
 -- A row of its own under `parent`, outside the stack (Atelier's studio makes its samples with these), and the drawing of
 -- a bar into it. The row takes no mouse; the caller places it.
-function Bars.build(parent)
-    if not next(textures) then for kind in pairs(Garrison.MEDIA) do textures[kind] = Garrison.media(kind) end end
+function Bars.build(parent, kind)
+    if not next(textures) then for k in pairs(Garrison.MEDIA) do textures[k] = Garrison.media(k) end end
+    if kind == "header" or kind == "line" then return buildText(parent) end
     return buildRow(parent)
 end
 function Bars.draw(row, bar)
     row.frame:Show()
-    drawRow(row, bar)
+    if row.words then drawText(row, bar) else drawRow(row, bar) end
 end
 
 function Bars.frame() return container end
-function Bars.rows() return rows end
+function Bars.rows() return drawn end -- (the row of each bar shown, in order)
 function Bars.shown() return shown end

@@ -5,10 +5,9 @@ minimap button is shown in its flyout instead of on the minimap's rim.
 
 Small status bars for the captures, timers and score of a battleground: Alterac Valley, Arathi Basin, Warsong Gulch and Darkspear Islands, and generic bars anywhere else. They show only inside a battleground, in one stack you can move, size and flip:
 
-- **Capture progress**: a bar for every graveyard, tower or base being captured, filling as the capture lands, in the side's colour. A bar with a question mark was already being captured when you arrived (or reloaded): the game does not say when it began, so Garrison shows no time rather than a wrong one.
-- **Countdown timers**: the battle's start, Alterac Valley's NPC buff, the next flag after a capture in Warsong Gulch (12 seconds) and Darkspear Islands (23 seconds), started by the battleground chat line (English text only for now), and the game's own timers.
+- **Capture progress**: a bar for every graveyard, tower or base being captured, with the point's own map icon, in two groups seen from your side: **Losing** (the enemy is taking it; full strength) and **Taking** (your side is; softer), and **Other** when the capturing side cannot be told, each soonest first. The fill is the capturing side's colour; a thin mark at the left edge is the side that held it, when Garrison saw that. A striped bar marked "≤ 3:31" was already being captured when you arrived (or reloaded): the game does not say when it began, but it lands by then at the latest. A "?" is a capture Garrison has no length for.
+- **Countdown timers**: the battle's start, Alterac Valley's NPC buff (a line under the captures), the next flag after a capture in Warsong Gulch (12 seconds) and Darkspear Islands (23 seconds), started by the battleground chat line (English text only for now), and the game's own timers.
 - **Score and reinforcements**: the game's own score bars and counters, as small bars (Alliance on the left).
-- **Who holds what**: one row of dots for towers, graveyards, mines and bases; hover for the names.
 
 Garrison only reads what the game shows: the battleground's UI widgets, its map points of interest and the match clock. It reads nothing the client hides during a match (the scoreboard, system and yell chat, unit health, the combat log), and says so in one line if something else turns out hidden. It does not touch the game's own frames.
 
@@ -42,7 +41,7 @@ The game has no "this capture ends at" value. Its only time for a map point, `C_
 
 Three rules keep a wrong bar off the screen:
 
-- **First sight is "?"**: a point already being captured when Garrison first sees it (after a loading screen or a `/reload`, or within 2 s of that while the game fills the map in) gets a bar with a question mark, never a full-length countdown. Every loading screen starts over, even into another match of the same battleground.
+- **First sight is a limit, not a countdown**: a point already being captured when Garrison first sees it (after a loading screen or a `/reload`, or within 2 s of that while the game fills the map in) began before that sight, so it gets "≤" and the time to that sight plus its length, never a full-length countdown. If the limit runs out with no icon change, the length was wrong, and it shows "?". Every loading screen starts over, even into another match of the same battleground.
 - **A gap is not a change**: a point missing from a reading, or whose icon cannot be read, is kept as it was (drawn for 3 s, then hidden until it is back). Back with the same icon, its countdown goes on; back with another icon after more than 3 s out of sight, when it changed is not known, so it is "?".
 - **The end is the end**: once the match is over, capture and flag countdowns go.
 

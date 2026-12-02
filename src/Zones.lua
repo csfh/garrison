@@ -44,7 +44,7 @@ for _, entry in ipairs({
 end
 
 -- One battleground:
---   name            what the owners row and the dump call it
+--   name            what the dump calls it
 --   maps            the uiMapIDs its points are on (DBM-PvP's), tried before the player's own map; none: the player's
 --   capture         seconds a capture takes, by kind (graveyard, tower, ...)
 --   captureDefault  seconds for any other kind of point being captured (a base of any sort), when all take the same

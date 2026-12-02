@@ -8,7 +8,9 @@
 -- samples in Atelier's studio change together. Garrison's own colours (a side's blue or red) are the default; Atelier's
 -- value wins where a look sets one.
 --
--- The studio gets one sample stack (Atelier.Template): a capture, a timer, a score and an ownership row.
+-- The studio gets one sample stack (Atelier.Template): Tracker.sample()'s, as the page's sample button shows it.
+-- The map icons and the stripes are not offered: the icons are crops of the game's own icon sheet and the stripes are
+-- tinted per side, so a look that set either would break them.
 
 local _, Garrison = ...
 
@@ -24,17 +26,6 @@ local PARTS = {
     { "spark", "Spark", "Texture", "glow" },
     { "label", "Label", "FontString", "label" },
     { "text", "Time or count", "FontString", "barText" },
-}
-
--- what the studio's sample stack shows
-local SAMPLE = {
-    { key = "sample:capture", kind = "capture", label = "Stables", side = "alliance", fraction = 0.6, text = "2:00" },
-    { key = "sample:unknown", kind = "capture", label = "Farm", side = "horde", indeterminate = true, text = "?" },
-    { key = "sample:score", kind = "score", label = "Score", side = "neutral", leftFraction = 0.8, rightFraction = 0.5, text = "400  250" },
-    { key = "sample:timer", kind = "timer", label = "Gate opens", side = "neutral", fraction = 0.4, text = "0:48" },
-    { key = "sample:owners", kind = "owners", label = "Battleground", side = "neutral", items = {
-        { label = "Stables", side = "alliance", state = "held" }, { label = "Farm", side = "horde", state = "held" },
-        { label = "Mine", side = "alliance", state = "assault" }, { label = "Smithy", side = "neutral", state = "unknown" } } },
 }
 
 function Garrison.offer(row)
@@ -56,8 +47,8 @@ if Atelier then
                 -- a stack of its own, outside the real one: nothing can click it and it listens to nothing
                 local frame = CreateFrame("Frame", nil, parent)
                 local width, y = Garrison.DEFAULTS.width, 0
-                for _, bar in ipairs(SAMPLE) do
-                    local row = Garrison.Bars.build(frame)
+                for _, bar in ipairs(Garrison.Tracker.sample()) do
+                    local row = Garrison.Bars.build(frame, bar.kind)
                     row.frame:SetWidth(width)
                     Garrison.Bars.draw(row, bar)
                     row.frame:ClearAllPoints()

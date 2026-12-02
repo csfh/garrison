@@ -104,10 +104,9 @@ local SCALE = { min = 0.5, max = 2, step = 0.05 }
 local WIDTH = { min = 160, max = 400, step = 10 }
 
 local KIND_TEXT = {
-    capture = { "Capture progress", "A bar for every graveyard, tower or base being captured, counting down from the moment its icon changed; and the game's own capture bars. A bar with a question mark means it was already being captured when you arrived, so the start is not known." },
+    capture = { "Capture progress", "A bar for every graveyard, tower or base being captured, counting down from the moment its icon changed, in two groups: Losing (the enemy is taking it) and Taking (your side is). A striped bar was already being captured when you arrived: its start is not known, so its time is the latest it can land." },
     timer = { "Countdown timers", "The countdown to the battle's start, Alterac Valley's NPC buff, the next flag after a capture (Warsong Gulch, Darkspear Islands), and the game's own timers." },
     score = { "Score and reinforcements", "The game's own score bars and counters, shown as small bars. The Alliance is on the left, the Horde on the right." },
-    owners = { "Who holds what", "One row of dots for the towers, graveyards, mines and bases: blue for the Alliance, red for the Horde, grey where Garrison cannot tell. Hover it for the names." },
 }
 
 local category, panel
@@ -170,7 +169,7 @@ local function createPanel()
 
     local layout = heading("Layout", anchor, L.GROUP)
     lockCheck = Page.check(panel, "Lock the position",
-        "Locked, the bars cannot be dragged and nothing of ours catches the mouse (except the dots row's tooltip). Unlocked, a handle shows above the bars and the stack can be dragged; sample bars show so there is something to see.")
+        "Locked, the bars cannot be dragged and nothing of ours catches the mouse. Unlocked, a handle shows above the bars and the stack can be dragged; sample bars show so there is something to see.")
     lockCheck:SetPoint("TOPLEFT", layout, "BOTTOMLEFT", 0, -6)
     lockCheck:SetScript("OnClick", function(self) Garrison.db().locked = self:GetChecked() and true or false; changed() end)
     upCheck = Page.check(panel, "Stack the bars upwards",
