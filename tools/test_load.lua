@@ -636,6 +636,42 @@ do
     check(c[3] > 0 and c[4] == 0, "growing up: the top edge widens")
 end
 
+-- Warsong Gulch: a flag capture in the chat starts the respawn bar; a secret line, a pickup or another battleground does not
+do
+    local function inWSG(config)
+        config = inAV(config)
+        config.instanceID = 489
+        return config
+    end
+    local game = inWSG({ pois = { [AV_MAP] = {} } })
+    local world = W.boot(game, src)
+    world.boot()
+    world.tick(1.5)
+    check(world.find("flag") == nil, "no flag bar before a capture")
+    world.fire("CHAT_MSG_BG_SYSTEM_HORDE", "Bob has taken the flag!")
+    world.tick(0.5)
+    check(world.find("flag") == nil, "a pickup is not a capture")
+    world.fire("CHAT_MSG_BG_SYSTEM_ALLIANCE", game.secretString)
+    world.tick(0.5)
+    check(world.find("flag") == nil, "a secret line is not a capture")
+    world.fire("CHAT_MSG_BG_SYSTEM_HORDE", "The Horde captured the Alliance flag!")
+    world.tick(0.5)
+    local f = world.find("flag")
+    check(f ~= nil, "a capture starts the flag bar")
+    if f then is(f.bar.text, "0:12", "12 s at the start (0:12 rounds up)") end
+    world.tick(5)
+    f = world.find("flag")
+    check(f ~= nil and f.bar.text ~= "0:12", "it counts down")
+    world.tick(10)
+    check(world.find("flag") == nil, "it ends")
+    -- another battleground ignores the chat
+    local av = W.boot(inAV({}), src)
+    av.boot()
+    av.fire("CHAT_MSG_BG_SYSTEM_HORDE", "The Horde captured the Alliance flag!")
+    av.tick(1.5)
+    check(av.find("flag") == nil, "Alterac Valley has no flag bar")
+end
+
 -- Atelier: every part is declared once and every row's parts are bound; the studio's sample builds
 do
     local declared, bound, templates = {}, {}, {}

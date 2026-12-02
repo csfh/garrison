@@ -15,6 +15,7 @@
 --   widgets    { Widgets.normalize(...) }  in the game's order
 --   matchState "engaged" | ... | nil      matchDuration  seconds the match has run, or nil
 --   gate       { endsAt, total } | nil    the "battle begins" countdown
+--   flag       { endsAt, total } | nil    the next flag's countdown after a capture (zones with `flagRespawn`)
 --   faction    "alliance" | "horde" | nil  the player's side
 --   limited    true when something in the game could not be read (secret in a match)
 -- }
@@ -188,6 +189,14 @@ function Tracker:update(snap)
         if left > 0 then
             bars[#bars + 1] = { key = "gate", kind = "timer", label = "Battle begins", side = "neutral",
                 fraction = snap.gate.total and snap.gate.total > 0 and math.min(1, left / snap.gate.total) or nil,
+                text = mmss(left) }
+        end
+    end
+    if snap.flag and def.flagRespawn and on("timer") then
+        local left = snap.flag.endsAt - now
+        if left > 0 then
+            bars[#bars + 1] = { key = "flag", kind = "timer", label = "Flag respawns", side = "neutral",
+                fraction = snap.flag.total and snap.flag.total > 0 and math.min(1, left / snap.flag.total) or nil,
                 text = mmss(left) }
         end
     end

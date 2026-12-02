@@ -30,6 +30,7 @@ local tracker
 local zone               -- the Zones key we are in, or nil
 local homeMap            -- the map the POIs are read from, once found (it stays: a mine's own map must not lose the rest)
 local gate               -- { endsAt, total }: the "battle begins" countdown
+local flag               -- { endsAt, total }: the next flag, after a capture (Warsong Gulch)
 local reading            -- the last snapshot
 local readAt = -1000
 local dirty = true
@@ -245,7 +246,7 @@ end
 function Sources.snapshot()
     sawSecret = false
     local now = GetTime()
-    local snap = { now = now, stamp = now, zone = zone, pois = {}, gate = gate }
+    local snap = { now = now, stamp = now, zone = zone, pois = {}, gate = gate, flag = flag }
     local map = zone and pickMap() or nil
     snap.mapID = map
     if map then snap.pois = readPois(map) end
@@ -297,6 +298,7 @@ function Sources.tick()
     if reading then
         reading.now = now
         reading.gate = gate
+        reading.flag = flag
         lastBars, lastInfo = tracker:update(reading)
     end
     Garrison.redraw()
@@ -306,7 +308,7 @@ end
 local function evaluate()
     local now = detectZone()
     if now ~= zone then
-        zone, homeMap, gate, reading, lastBars, lastInfo, dirty = now, nil, nil, nil, nil, nil, true
+        zone, homeMap, gate, flag, reading, lastBars, lastInfo, dirty = now, nil, nil, nil, nil, nil, nil, true
         tracker:reset()
         if zone then driver:Show() else driver:Hide() end
     end
@@ -369,6 +371,20 @@ function handlers.START_TIMER(timerType, timeRemaining, totalTime)
     end
 end
 
+-- A flag capture in the battleground chat starts the next flag's countdown. The text is read only when the game lets us
+-- (a secret line is no capture); zones without a `flagRespawn` ignore it.
+local function onFlagLine(text)
+    local def = Garrison.Zones.def(zone)
+    if not (def and def.flagRespawn) then return end
+    text = readable(text)
+    if Garrison.Zones.isFlagCapture(text) then
+        flag = { endsAt = GetTime() + def.flagRespawn, total = def.flagRespawn }
+        dirty = true
+    end
+end
+handlers.CHAT_MSG_BG_SYSTEM_ALLIANCE = onFlagLine
+handlers.CHAT_MSG_BG_SYSTEM_HORDE = onFlagLine
+
 function handlers.STOP_TIMER_OF_TYPE(timerType)
     if readable(timerType) == PVP_BEGIN then gate = nil end
 end
@@ -387,10 +403,9 @@ local function guarded(event, ...)
     if watching and Garrison.Dump and Garrison.Dump.watchEvent then pcall(Garrison.Dump.watchEvent, event, ...) end
 end
 
--- Events only the watch log listens to: the battleground's chat lines (for the flag timers of Warsong Gulch, not built:
--- the log records what the game really says, and whether it is a secret value, in the first match). Registered while
--- watching only.
-local WATCH_ONLY = { "CHAT_MSG_BG_SYSTEM_ALLIANCE", "CHAT_MSG_BG_SYSTEM_HORDE", "CHAT_MSG_BG_SYSTEM_NEUTRAL" }
+-- Events only the watch log listens to: the neutral battleground chat line (the Alliance's and the Horde's go to the flag
+-- timer; the log records all three, and whether the text is a secret value). Registered while watching only.
+local WATCH_ONLY = { "CHAT_MSG_BG_SYSTEM_NEUTRAL" }
 local events = CreateFrame("Frame")
 function Sources.setWatching(on)
     watching = on and true or false

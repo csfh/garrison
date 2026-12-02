@@ -57,6 +57,7 @@ Zones.DEFS = {
     },
     wsg = {
         name = "Warsong Gulch",
+        flagRespawn = 12, -- seconds from a flag capture to the next flag (Capping's figure, unverified here)
         capture = {},
         contested = {},
         controlled = {},
@@ -76,6 +77,20 @@ Zones.BY_INSTANCE = {
     [489] = "wsg", [2106] = "wsg", [726] = "wsg",
     [2997] = "darkspear",
 }
+
+-- The words of a flag capture in the battleground chat, lower case, matched as plain text. Capping's technique: the line
+-- comes with the Alliance's or the Horde's chat event and says "captured the" (the English client's words; another
+-- language adds its own here, and /garrison watch logs the real lines). A line we cannot read counts as no capture.
+Zones.FLAG_CAPTURE_TEXT = { "captured the" }
+
+function Zones.isFlagCapture(text)
+    if type(text) ~= "string" then return false end
+    local lower = text:lower()
+    for _, words in ipairs(Zones.FLAG_CAPTURE_TEXT) do
+        if lower:find(words, 1, true) then return true end
+    end
+    return false
+end
 
 -- The zone key for an instance id, or nil. `isBattleground` (the game's own say) makes an unknown one "other".
 function Zones.zoneFor(instanceID, isBattleground)

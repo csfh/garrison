@@ -6,7 +6,7 @@ minimap button is shown in its flyout instead of on the minimap's rim.
 Small status bars for the captures, timers and score of a battleground, starting with Alterac Valley. They show only inside a battleground, in one stack you can move, size and flip:
 
 - **Capture progress**: a bar for every graveyard, tower or base being captured, filling as the capture lands, in the side's colour. A bar with a question mark was already being captured when you arrived (or reloaded): the game does not say when it began, so Garrison shows no time rather than a wrong one.
-- **Countdown timers**: the battle's start, Alterac Valley's NPC buff, and the game's own timers.
+- **Countdown timers**: the battle's start, Alterac Valley's NPC buff, the next flag after a capture in Warsong Gulch (a 12 second bar started by the battleground chat line, English text only for now), and the game's own timers.
 - **Score and reinforcements**: the game's own score bars and counters, as small bars (Alliance on the left).
 - **Who holds what**: one row of dots for towers, graveyards, mines and bases; hover for the names.
 
