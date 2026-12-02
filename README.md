@@ -1,0 +1,48 @@
+# Garrison
+
+Part of **Brassware**, our set of World of Warcraft addons (Almanac, Atelier, Automaton, Brassware, Garrison, Halo, Swatch, Tally, Tether, Toaster). With the Brassware addon installed, this addon's
+minimap button is shown in its flyout instead of on the minimap's rim.
+
+Small status bars for the captures, timers and score of a battleground, starting with Alterac Valley. They show only inside a battleground, in one stack you can move, size and flip:
+
+- **Capture progress**: a bar for every graveyard, tower or base being captured, filling as the capture lands, in the side's colour. A bar with a question mark was already being captured when you arrived (or reloaded): the game does not say when it began, so Garrison shows no time rather than a wrong one.
+- **Countdown timers**: the battle's start, Alterac Valley's NPC buff, and the game's own timers.
+- **Score and reinforcements**: the game's own score bars and counters, as small bars (Alliance on the left).
+- **Who holds what**: one row of dots for towers, graveyards, mines and bases; hover for the names.
+
+Garrison only reads what the game shows: the battleground's UI widgets, its map points of interest and the match clock. It reads nothing the client hides during a match (the scoreboard, system and yell chat, unit health, the combat log), and says so in one line if something else turns out hidden. It does not touch the game's own frames.
+
+**Not tested in the game yet.** The game's own UI has no battleground data in it, so the ids, icons and capture lengths in `Zones.lua` are taken from what other addons measured on this client, and the bars for anything not in those tables are generic. `/garrison dump` in a match shows what the game really says (widgets, points of interest with their icons and seconds left, how Garrison reads them), and `/garrison watch` logs the changes; both write to `GarrisonDB.dump` (saved when you `/reload` or log out), so the tables can be corrected from the real thing.
+
+| Command | |
+|---|---|
+| `/garrison` | opens the settings |
+| `/garrison sample` | shows or hides sample bars, to place the stack outside a battleground |
+| `/garrison unlock` / `lock` | drag the stack (a handle shows) or fix it |
+| `/garrison reset` | position and settings back to the defaults |
+| `/garrison dump` | what the game says here: widgets, map points, how they are read |
+| `/garrison watch` | switches the change log on or off |
+| `/garrison minimap` | shows or hides the minimap button |
+
+**Swatch** and **Atelier** are optional. With Swatch the bars use its fill, trough, bevel, gloss and glint; without it they use plain game textures. With Atelier a look can restyle the fill, face, border, gloss, spark and text (Atelier.lua; the studio shows a sample stack).
+
+## Installing
+
+For the Forever client (interface 16001). Download `Garrison-<version>.zip` from the
+[latest release](https://github.com/csfh/garrison/releases/latest) and unzip it into the game's `Interface/AddOns` folder (the zip
+holds the `Garrison` folder). Or, from a checkout, copy `src` into `Interface/AddOns` and name the copy `Garrison`.
+
+## How it works
+
+Each second, and at once when the game says something changed, Garrison reads the game into a plain snapshot (`Sources.lua`). `Tracker.lua` turns snapshots into bars and remembers what has to be remembered between them: it keys objectives by name, because the game gives a map point a new id as its state changes, and it starts a capture countdown only on a change it saw between two readings (or when the game itself gives the seconds left). `Bars.lua` draws them in one frame of ours. `Zones.lua` and `Widgets.lua` are plain data and readers with no game calls, so all of it but the drawing is tested offline.
+
+## Tests
+
+Offline, from the repository root: `lua5.1 tools/test_<name>.lua` (`test_zones.lua`: the battleground tables and the widget readers; `test_tracker.lua`: snapshots in, bars out, the first-reading rule above all; `test_load.lua`: the whole addon against a stub game, from login to leaving a battleground, with the page, the commands and the dump).
+`brassware/scripts/run_tests.sh` (the brassware repository, with the repositories side by side) runs the tests of every addon.
+
+Lint: `luacheck --std lua51 src tools` from the repository root (its settings are in `.luacheckrc`).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

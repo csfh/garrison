@@ -1,0 +1,405 @@
+-- Sources: reads the game into the snapshot Tracker.lua wants, and owns the events and the poll.
+--
+-- What is read, and why these (none of it is hooked: we only ask):
+--   widgets    C_UIWidgetManager: the sets the game puts the battleground's score, timers and icon rows in
+--   POIs       C_AreaPoiInfo on the battleground's map: graveyards, towers, mines, bases (name, icon, seconds left)
+--   the match  C_PvP.GetActiveMatchState / GetActiveMatchDuration, START_TIMER for the "battle begins" countdown
+-- NOT read, because this client makes them secret during a match: the scoreboard (C_PvP.GetScoreInfo), CHAT_MSG_SYSTEM,
+-- CHAT_MSG_MONSTER_YELL, unit health, the combat log. Whatever else turns out secret is dropped, never compared, and
+-- shown as one line ("some data is hidden").
+--
+-- Every call is behind pcall: a name this client lacks (or changes) loses that one source, not the addon.
+--
+-- The poll: the game pushes events when a POI or a widget changes, but a widget's own timer ticks without one, so while
+-- we are in a battleground the game is read once a second (and at once on an event), and the bars are redrawn four
+-- times a second from the last reading, so a countdown runs smoothly. Outside a battleground nothing runs.
+
+local _, Garrison = ...
+local Zones, Widgets, Tracker = Garrison.Zones, Garrison.Widgets, Garrison.Tracker
+local readable = Garrison.readable
+
+local Sources = {}
+Garrison.Sources = Sources
+
+local READ_EVERY = 1     -- seconds between readings of the game
+local DRAW_EVERY = 0.25  -- seconds between redraws
+local MAX_PARENTS = 4    -- how far up from the player's map the POIs are looked for
+
+local db
+local tracker
+local zone               -- the Zones key we are in, or nil
+local homeMap            -- the map the POIs are read from, once found (it stays: a mine's own map must not lose the rest)
+local gate               -- { endsAt, total }: the "battle begins" countdown
+local reading            -- the last snapshot
+local readAt = -1000
+local dirty = true
+local acc = 0
+local lastBars, lastInfo
+local watching = false
+
+local driver = CreateFrame("Frame")
+driver:Hide()
+
+--------------------------------------------------------------------------------
+-- Reading the game
+--------------------------------------------------------------------------------
+
+local sawSecret = false
+
+-- A copy of `value` with every secret in it left out (and the fact noted): a secret value, a table we may not look
+-- inside (the whole of it is left out), a secret key (that entry is).
+local function scrub(value, depth)
+    if Garrison.secret(value) then sawSecret = true; return nil end
+    if type(value) ~= "table" then return value end
+    if (depth or 0) > 3 then return nil end
+    local copy = {}
+    for k, v in pairs(value) do
+        if Garrison.secret(k) then
+            sawSecret = true
+        else
+            local clean = scrub(v, (depth or 0) + 1)
+            if clean ~= nil then copy[k] = clean end
+        end
+    end
+    return copy
+end
+Sources.scrub = scrub
+
+local function call(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, a, b, c, d, e, f, g, h = pcall(fn, ...)
+    if ok then return a, b, c, d, e, f, g, h end
+    return nil
+end
+
+local typeNames
+local function widgetTypeName(value)
+    if not typeNames then
+        typeNames = {}
+        local enum = Enum and Enum.UIWidgetVisualizationType
+        if type(enum) == "table" then
+            for name, number in pairs(enum) do typeNames[number] = name end
+        end
+    end
+    return typeNames[value]
+end
+
+-- { name, id } of the widget sets a battleground uses
+local function widgetSets()
+    local mgr = C_UIWidgetManager
+    local sets = {}
+    if not mgr then return sets end
+    for _, name in ipairs({ "TopCenter", "BelowMinimap", "ObjectiveTracker" }) do
+        local id = call(mgr["Get" .. name .. "WidgetSetID"])
+        id = readable(id)
+        if type(id) == "number" then sets[#sets + 1] = { name = name, id = id } end
+    end
+    return sets
+end
+
+-- Every widget in those sets, raw: { set, setID, id, widgetType, typeName, order, info }.
+function Sources.listWidgets()
+    local out, seen = {}, {}
+    local mgr = C_UIWidgetManager
+    if not mgr then return out end
+    for _, set in ipairs(widgetSets()) do
+        local list = call(mgr.GetAllWidgetsBySetID, set.id)
+        for _, w in ipairs(type(list) == "table" and list or {}) do
+            local id = readable(w.widgetID)
+            if type(id) == "number" and not seen[id] then
+                seen[id] = true
+                local typeName = widgetTypeName(readable(w.widgetType))
+                local getter = typeName and mgr[Widgets.getterName(typeName)]
+                local info = getter and call(getter, id) or nil
+                out[#out + 1] = { set = set.name, setID = set.id, id = id, widgetType = readable(w.widgetType),
+                    typeName = typeName, info = info }
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        local ao = a.info and readable(a.info.orderIndex) or 0
+        local bo = b.info and readable(b.info.orderIndex) or 0
+        if ao ~= bo then return ao < bo end
+        return a.id < b.id
+    end)
+    return out
+end
+
+-- A widget type we have no reader for is not drawn, but it is noted once in GarrisonDB.dump.unread, so that the next look
+-- at the saved variables (or /garrison dump) shows there is something to teach the addon.
+local unread = {}
+local function noteUnread(w)
+    local key = tostring(w.typeName or w.widgetType)
+    if unread[key] or not db then return end
+    unread[key] = true
+    db.dump = type(db.dump) == "table" and db.dump or {}
+    db.dump.unread = type(db.dump.unread) == "table" and db.dump.unread or {}
+    db.dump.unread[key] = ("widget #%s in the %s set"):format(tostring(w.id), tostring(w.set))
+end
+
+local function readWidgets()
+    local out = {}
+    for _, w in ipairs(Sources.listWidgets()) do
+        if not (w.typeName and Widgets.reads(w.typeName)) then noteUnread(w) end
+        if w.typeName and Widgets.reads(w.typeName) and w.info then
+            local normal = Widgets.normalize(w.typeName, scrub(w.info), w.id)
+            if normal then out[#out + 1] = normal end
+        end
+    end
+    return out
+end
+
+-- The player's map and its parents, nearest first.
+function Sources.mapChain()
+    local chain = {}
+    local map = readable(call(C_Map and C_Map.GetBestMapForUnit, "player"))
+    while type(map) == "number" and #chain <= MAX_PARENTS do
+        chain[#chain + 1] = map
+        local info = call(C_Map.GetMapInfo, map)
+        map = info and readable(info.parentMapID) or nil
+        if map == 0 then map = nil end
+    end
+    return chain
+end
+
+local function poiIds(map)
+    local ids = call(C_AreaPoiInfo and C_AreaPoiInfo.GetAreaPOIForMap, map)
+    return type(ids) == "table" and ids or {}
+end
+
+-- The map the POIs are read from: the first on the chain that has any, kept once found. nil: not told yet (the loading
+-- screen is only just gone); the Tracker then does not seed, and the next reading tries again.
+local function zoneLevel(map)
+    local info = call(C_Map and C_Map.GetMapInfo, map)
+    local mapType = info and readable(info.mapType)
+    local continent = Enum and Enum.UIMapType and Enum.UIMapType.Continent
+    -- a map of the world or a continent holds other zones' points: never the battleground's own
+    return not (type(mapType) == "number" and continent and mapType <= continent)
+end
+
+local function pickMap()
+    if homeMap then return homeMap end
+    for _, map in ipairs(Sources.mapChain()) do
+        if zoneLevel(map) and #poiIds(map) > 0 then homeMap = map; return map end
+    end
+    return nil
+end
+
+-- The POIs on a map, raw (for the dump): { id, info, timed, secondsLeft }
+function Sources.listPois(map)
+    local out = {}
+    local api = C_AreaPoiInfo
+    if not (api and map) then return out end
+    for _, id in ipairs(poiIds(map)) do
+        local info = call(api.GetAreaPOIInfo, map, id)
+        if Garrison.secret(info) then sawSecret = true
+        elseif type(info) == "table" then
+            local timed = readable(call(api.IsAreaPOITimed, id))
+            local left = readable(call(api.GetAreaPOISecondsLeft, id))
+            out[#out + 1] = { id = readable(id), info = info, timed = timed, secondsLeft = left }
+        end
+    end
+    return out
+end
+
+local function readPois(map)
+    local out = {}
+    for _, p in ipairs(Sources.listPois(map)) do
+        local info = scrub(p.info) or {}
+        local left = type(p.secondsLeft) == "number" and p.secondsLeft > 0 and p.secondsLeft or nil
+        local name = type(info.name) == "string" and info.name or nil
+        if name or p.id then -- (a point we can neither name nor number cannot be told apart from another)
+            out[#out + 1] = { id = p.id, name = name,
+                textureIndex = type(info.textureIndex) == "number" and info.textureIndex or nil,
+                atlas = type(info.atlasName) == "string" and info.atlasName or nil, secondsLeft = left }
+        end
+    end
+    return out
+end
+
+local MATCH_STATES = { [0] = "inactive", [1] = "waiting", [2] = "startup", [3] = "engaged", [4] = "postround", [5] = "complete" }
+local function matchState()
+    local value = readable(call(C_PvP and C_PvP.GetActiveMatchState))
+    if type(value) ~= "number" then return nil end
+    local enum = Enum and Enum.PvPMatchState
+    if type(enum) == "table" then
+        for name, number in pairs(enum) do
+            if number == value then return (tostring(name):lower()) end
+        end
+    end
+    return MATCH_STATES[value]
+end
+
+local function matchDuration()
+    local value = readable(call(C_PvP and C_PvP.GetActiveMatchDuration))
+    return type(value) == "number" and value or nil
+end
+
+local function faction()
+    local name = readable(call(UnitFactionGroup, "player"))
+    if name == "Alliance" then return "alliance" elseif name == "Horde" then return "horde" end
+    return nil
+end
+
+-- The snapshot of the game now. `stamp` is when it was read.
+function Sources.snapshot()
+    sawSecret = false
+    local now = GetTime()
+    local snap = { now = now, stamp = now, zone = zone, pois = {}, gate = gate }
+    local map = zone and pickMap() or nil
+    snap.mapID = map
+    if map then snap.pois = readPois(map) end
+    snap.widgets = zone and readWidgets() or {}
+    snap.matchState = zone and matchState() or nil
+    snap.matchDuration = zone and matchDuration() or nil
+    snap.faction = faction()
+    snap.limited = sawSecret
+    return snap
+end
+
+--------------------------------------------------------------------------------
+-- Where we are
+--------------------------------------------------------------------------------
+
+local function detectZone()
+    local instanceID = readable(select(8, call(GetInstanceInfo)))
+    local isBattleground = readable(call(C_PvP and C_PvP.IsBattleground)) == true
+    if type(instanceID) ~= "number" then instanceID = nil end
+    return Zones.zoneFor(instanceID, isBattleground)
+end
+
+function Sources.zone() return zone end
+function Sources.homeMapNow() return homeMap end -- (for the dump: the map the POIs are read from, once found)
+function Sources.tracker() return tracker end
+
+-- Draw what there is: the bars of the battleground we are in, else the samples (when asked for or the stack is unlocked),
+-- else nothing.
+function Garrison.redraw()
+    local Bars = Garrison.Bars
+    if not Bars then return end
+    if zone and lastBars then
+        Bars.show(lastBars, lastInfo)
+    elseif Garrison.sampling or (db and not db.locked) then
+        Bars.show(Tracker.sample(), { sample = true })
+    else
+        Bars.hide()
+    end
+end
+
+-- One tick: read the game if it is time (or something said it changed), update the tracker, draw.
+function Sources.tick()
+    if not (zone and tracker) then return end
+    tracker.enabled = Garrison.db().enabled -- (a reset makes a new table: ask each time)
+    local now = GetTime()
+    if dirty or now - readAt >= READ_EVERY then
+        reading, readAt, dirty = Sources.snapshot(), now, false
+    end
+    if reading then
+        reading.now = now
+        reading.gate = gate
+        lastBars, lastInfo = tracker:update(reading)
+    end
+    Garrison.redraw()
+end
+
+-- The zone may have changed (a loading screen, or a zone change inside the instance): start over when it did.
+local function evaluate()
+    local now = detectZone()
+    if now ~= zone then
+        zone, homeMap, gate, reading, lastBars, lastInfo, dirty = now, nil, nil, nil, nil, nil, true
+        tracker:reset()
+        if zone then driver:Show() else driver:Hide() end
+    end
+    dirty = true
+    if zone then Sources.tick() else Garrison.redraw() end
+end
+
+-- Every frame is too often: the bars are redrawn four times a second. A failure is told once (the next tick tries again).
+local tickFailed = false
+driver:SetScript("OnUpdate", function(_, elapsed)
+    acc = acc + elapsed
+    if acc < DRAW_EVERY then return end
+    acc = 0
+    local ok, err = pcall(Sources.tick)
+    if not ok and not tickFailed then
+        tickFailed = true
+        Garrison.reply("could not draw the bars: " .. tostring(err))
+    end
+end)
+
+--------------------------------------------------------------------------------
+-- Events
+--------------------------------------------------------------------------------
+
+local PVP_BEGIN = (Enum and Enum.StartTimerType and Enum.StartTimerType.PvPBeginTimer) or 0 -- (0 in the client; 1 is the challenge-mode countdown)
+
+local handlers = {}
+
+function handlers.ADDON_LOADED(name)
+    if name ~= "Garrison" then return end
+    db = Garrison.db()
+    tracker = Tracker.new(db.enabled)
+end
+
+function handlers.PLAYER_LOGIN()
+    if not db then return end
+    -- each step on its own: the button or the page failing must not leave the bars dead for the session
+    for _, step in ipairs({ Garrison.createMinimapButton, Garrison.registerSettings, Garrison.Bars.create, evaluate }) do
+        local ok, err = pcall(step)
+        if not ok then Garrison.reply("login: " .. tostring(err)) end
+    end
+end
+
+function handlers.PLAYER_ENTERING_WORLD() if db then evaluate() end end
+function handlers.ZONE_CHANGED_NEW_AREA() if db then evaluate() end end
+
+function handlers.AREA_POIS_UPDATED() dirty = true end
+function handlers.UPDATE_UI_WIDGET() dirty = true end
+function handlers.UPDATE_ALL_UI_WIDGETS() dirty = true end
+function handlers.PVP_MATCH_STATE_CHANGED() dirty = true end
+function handlers.PVP_MATCH_ACTIVE() dirty = true end
+function handlers.PVP_MATCH_COMPLETE() dirty = true end
+function handlers.ADDON_RESTRICTION_STATE_CHANGED() dirty = true end
+
+function handlers.START_TIMER(timerType, timeRemaining, totalTime)
+    timerType, timeRemaining, totalTime = readable(timerType), readable(timeRemaining), readable(totalTime)
+    if timerType ~= PVP_BEGIN then return end
+    if type(timeRemaining) == "number" and timeRemaining > 0 then
+        gate = { endsAt = GetTime() + timeRemaining, total = type(totalTime) == "number" and totalTime or timeRemaining }
+    end
+end
+
+function handlers.STOP_TIMER_OF_TYPE(timerType)
+    if readable(timerType) == PVP_BEGIN then gate = nil end
+end
+
+-- Each handler is guarded: a failure is told once, in a line, and the rest of the addon goes on.
+local told = {}
+local function guarded(event, ...)
+    local handler = handlers[event]
+    if handler then
+        local ok, err = pcall(handler, ...)
+        if not ok and not told[event] then
+            told[event] = true
+            Garrison.reply(event .. " failed: " .. tostring(err))
+        end
+    end
+    if watching and Garrison.Dump and Garrison.Dump.watchEvent then pcall(Garrison.Dump.watchEvent, event, ...) end
+end
+
+-- Events only the watch log listens to: the battleground's chat lines (for the flag timers of Warsong Gulch, not built:
+-- the log records what the game really says, and whether it is a secret value, in the first match). Registered while
+-- watching only.
+local WATCH_ONLY = { "CHAT_MSG_BG_SYSTEM_ALLIANCE", "CHAT_MSG_BG_SYSTEM_HORDE", "CHAT_MSG_BG_SYSTEM_NEUTRAL" }
+local events = CreateFrame("Frame")
+function Sources.setWatching(on)
+    watching = on and true or false
+    for _, event in ipairs(WATCH_ONLY) do
+        pcall(watching and events.RegisterEvent or events.UnregisterEvent, events, event)
+    end
+end
+function Sources.isWatching() return watching end
+
+for event in pairs(handlers) do pcall(events.RegisterEvent, events, event) end -- (a missing event must not break the rest)
+events:SetScript("OnEvent", function(_, event, ...) guarded(event, ...) end)
+Sources.events = events
