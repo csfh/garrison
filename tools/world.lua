@@ -59,7 +59,6 @@ function W.newObject(kind, parent)
                 if p then return p[1], p[2], p[3], p[4], p[5] end
                 return "CENTER", nil, "CENTER", 0, 0
             elseif name == "SetTexture" then
-                if W.failing and W.failing[a] then return false end -- (a file the test says the client cannot load)
                 return true
             elseif name == "GetStatusBarTexture" then
                 local edge = rawget(t, "edge") or W.newObject("texture")

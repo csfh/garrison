@@ -9,8 +9,7 @@
 -- value wins where a look sets one.
 --
 -- The studio gets one sample stack (Atelier.Template): Tracker.sample()'s, as the page's sample button shows it.
--- The map icons and the stripes are not offered: the icons are crops of the game's own icon sheet and the stripes are
--- tinted per side, so a look that set either would break them.
+-- The map icons are not offered: they are crops of the game's own icon sheet, so a look that set one would break it.
 
 local _, Garrison = ...
 

@@ -23,12 +23,12 @@
 -- }
 --
 -- bar = { key, kind = "capture" | "timer" | "score" | "header" | "line" | "note", label, text, side, fraction,
---         indeterminate, bound, holder, icon, strong, leftFraction, rightFraction }
+--         indeterminate, bound, icon, strong, leftFraction, rightFraction }
 --   fraction: 0..1, how full the bar is (nil: no fill, just the words); `indeterminate`: full but dim, "start unknown";
 --   bound: the time is an upper limit ("≤ 3:31"): the capture was under way when Garrison first saw it, so it ends no
 --     later than that sight plus its length; the fill is the least it can have done;
---   a capture: side = the side capturing it, holder = the side that held it before (when that was seen), icon = its map
---     icon (AreaPOIInfo.textureIndex), strong = drawn at full strength (the enemy taking ours);
+--   a capture: side = the side capturing it, icon = its map icon (AreaPOIInfo.textureIndex), strong = drawn at full
+--     strength (the enemy taking ours);
 --   header: a group's title over its captures ("Losing", "Taking"), text = how many; line: words only (the NPC buff);
 --   leftFraction/rightFraction: a two-sided bar (the Alliance's side on the left).
 --
@@ -159,14 +159,11 @@ function Tracker:readPois(def, snap, stamp)
                     obj.startedAt, obj.endsAt, obj.leftMax, obj.latest, obj.noLimit = nil, nil, nil, nil, nil
                     local at = lostAt or stamp
                     local blind = lostAt and stamp - lostAt > KEEP_MISSING
-                    if blind then obj.holder = nil end -- (who held it may have changed unseen too)
                     if state == "assault" and not blind and at - obj.firstSeen >= SETTLE then obj.startedAt = at end
                 end
                 -- (obj.texture == nil: the first icon we could read at all; we did not see it change, so no start)
                 obj.texture, obj.side, obj.state, obj.kind, obj.id = texture, side, state, kind, poi.id
                 obj.icon = type(poi.textureIndex) == "number" and poi.textureIndex or obj.icon
-                if state == "held" then obj.holder = side end
-                if state == "assault" and obj.holder == side then obj.holder = nil end -- (a side does not take its own)
                 if state == "assault" then
                     if left then
                         obj.endsAt = stamp + left -- the game's own time
@@ -341,7 +338,7 @@ function Tracker:update(snap)
                 local attacker = obj.side
                 local group = not (mine and attacker) and "other" or attacker == mine and "taking" or "losing"
                 local bar = { key = "poi:" .. key, kind = "capture", label = obj.name, side = attacker or "neutral",
-                    holder = obj.holder, icon = obj.icon, strong = group ~= "taking" }
+                    icon = obj.icon, strong = group ~= "taking" }
                 if left then
                     bar.fraction = obj.duration and obj.duration > 0 and (1 - left / obj.duration) or 0
                     bar.text = mmss(left)
@@ -403,12 +400,12 @@ function Tracker.sample()
     return {
         { key = "s:gate", kind = "timer", label = "Battle begins", side = "neutral", fraction = 0.6, text = "0:36" },
         { key = "s:losing", kind = "header", label = "Losing", text = "2", side = "horde" },
-        { key = "s:sh", kind = "capture", label = "Stonehearth Graveyard", side = "horde", holder = "alliance", icon = 14,
+        { key = "s:sh", kind = "capture", label = "Stonehearth Graveyard", side = "horde", icon = 14,
             strong = true, fraction = 0.7, text = "1:30" },
         { key = "s:db", kind = "capture", label = "Dun Baldar South Bunker", side = "horde", icon = 12, strong = true,
             bound = true, fraction = 0.3, text = "≤ 3:31" },
         { key = "s:taking", kind = "header", label = "Taking", text = "2", side = "alliance" },
-        { key = "s:tp", kind = "capture", label = "Tower Point", side = "alliance", holder = "horde", icon = 9,
+        { key = "s:tp", kind = "capture", label = "Tower Point", side = "alliance", icon = 9,
             fraction = 0.25, text = "3:45" },
         { key = "s:fw", kind = "capture", label = "Frostwolf Graveyard", side = "alliance", icon = 4, indeterminate = true,
             text = "?" },

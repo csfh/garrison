@@ -104,7 +104,7 @@ local SCALE = { min = 0.5, max = 2, step = 0.05 }
 local WIDTH = { min = 160, max = 400, step = 10 }
 
 local KIND_TEXT = {
-    capture = { "Capture progress", "A bar for every graveyard, tower or base being captured, counting down from the moment its icon changed, in two groups: Losing (the enemy is taking it) and Taking (your side is). A striped bar was already being captured when you arrived: its start is not known, so its time is the latest it can land." },
+    capture = { "Capture progress", "A bar for every graveyard, tower or base being captured, counting down from the moment its icon changed, in two groups: Losing (the enemy is taking it) and Taking (your side is). A capture already under way when you arrived shows the latest it can land, since its start is not known." },
     timer = { "Countdown timers", "The countdown to the battle's start, Alterac Valley's NPC buff, the next flag after a capture (Warsong Gulch, Darkspear Islands), and the game's own timers." },
     score = { "Score and reinforcements", "The game's own score bars and counters, shown as small bars. The Alliance is on the left, the Horde on the right." },
 }

@@ -308,8 +308,8 @@ do
     is(world.garrison.Bars.frame().scale, 1.5, "scale"); is(world.garrison.Bars.frame().width, 300, "width")
 end
 
--- a capture row: the map icon, the holder's mark, a solid fill for a known time, stripes for a limit; headers and the
--- buff line have no frame; nothing takes the mouse
+-- a capture row: the map icon and a plain fill in the capturing side's colour, for a known time and a limit alike;
+-- headers and the buff line have no frame; nothing takes the mouse
 do
     local game = inAV({ pois = { [AV_MAP] = { poi(11, "Stonehearth Graveyard", 15), poi(12, "Iceblood Tower", 12) } } })
     local world = W.boot(game, src)
@@ -324,27 +324,17 @@ do
     local tc = W.last(icon, "SetTexCoord")
     check(tc and math.abs(tc[1] - 0.014) < 1e-9 and math.abs(tc[2] - 0.015) < 1e-9, "the crop of icon 14 on the game's icon sheet")
     is(W.last(icon, "SetTexture")[1], "Interface/Minimap/POIIcons", "the game's own icon sheet")
-    check(gy.row.holder.shown, "the holder's mark shows (we saw the Alliance hold it)")
-    local mark = W.last(gy.row.holder, "SetColorTexture")
-    check(mark and mark[3] > 0.9, "in the Alliance's blue")
-    check(not tower.row.holder.shown, "a point first seen being captured: no holder's mark")
-    check(not gy.row.hatch.shown and gy.row.fill.shown, "a known time: a solid fill, no stripes")
-    check(tower.row.hatch.shown, "a limit: stripes")
-    is(W.last(tower.row.hatch, "SetTexture")[1], world.garrison.STRIPES, "our own stripes texture")
+    check(gy.row.holder == nil and gy.row.hatch == nil, "no holder's mark and no stripes")
+    check(gy.row.fill.shown and tower.row.fill.shown, "a known time and a limit both have the plain fill")
     local strong = W.last(gy.row.fill, "SetStatusBarColor")
-    check(strong[4] and strong[4] > 0.7, "the enemy taking ours: at full strength")
+    check(strong[1] > 0.8 and strong[3] < 0.3 and strong[4] > 0.7, "the Horde taking ours: Horde red, at full strength")
+    local limit = W.last(tower.row.fill, "SetStatusBarColor")
+    check(limit[1] > 0.8 and limit[4] > 0.7, "a limit's fill: the same red, the same strength")
     local losing = world.find("head:losing")
     check(losing and losing.row.words and losing.row.icon == nil, "a header is a row of words: no icon")
     is(losing and W.count(losing.row.frame, "SetBackdrop"), 0, "and no frame (none for a look to restyle)")
     local buff = world.find("npcbuff")
     check(buff.row.words and W.count(buff.row.frame, "SetBackdrop") == 0, "the buff line has no frame either")
-    -- the stripes texture could not be loaded (before a restart): the dim fill alone
-    W.failing = { [world.garrison.STRIPES] = true }
-    local fresh = W.boot(inAV({ pois = { [AV_MAP] = { poi(12, "Iceblood Tower", 12) } } }), src)
-    fresh.boot()
-    W.failing = nil
-    local t2 = fresh.find("poi:Iceblood Tower")
-    check(t2 and not t2.row.hatch.shown and t2.row.fill.shown, "no stripes texture: no stripes, the dim fill shows")
     for _, r in ipairs(world.rows()) do
         if r.row.frame.mouse then check(false, r.key .. " takes the mouse") end
     end

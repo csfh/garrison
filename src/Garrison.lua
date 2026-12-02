@@ -39,10 +39,6 @@ Garrison.DEFAULTS = {
 
 Garrison.KINDS = { "capture", "timer", "score" } -- in the page's order
 
--- Our own texture (not Swatch's): the diagonal stripes of a capture whose time is only an upper limit (src/Media; the
--- client learns of a new file only at a restart, and the bars then show a plain dim fill under it)
-Garrison.STRIPES = "Interface\\AddOns\\Garrison\\Media\\Stripes"
-
 local MIGRATIONS = {}
 
 -- A value of the wrong type (hand-edited, or corrupt) is put back to the default, as a missing one is.

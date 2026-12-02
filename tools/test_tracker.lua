@@ -435,10 +435,10 @@ b = find(bars, "head:losing")
 is(b.kind, "header", "a header"); is(b.label, "Losing", "Losing"); is(b.text, "1", "its count"); is(b.side, "horde", "in the enemy's colour")
 is(find(bars, "head:taking").side, "alliance", "Taking in ours")
 b = find(bars, "poi:Aid")
-is(b.side, "horde", "the Horde is taking our aid station"); is(b.holder, "alliance", "which we held (seen)"); is(b.icon, 14, "its map icon")
+is(b.side, "horde", "the Horde is taking our aid station"); is(b.icon, 14, "its map icon")
 check(b.strong, "the enemy taking ours: at full strength")
 b = find(bars, "poi:Tower")
-check(not b.strong, "ours taking theirs: softer"); is(b.holder, "horde", "the Horde held it")
+check(not b.strong, "ours taking theirs: softer")
 b = find(bars, "poi:Gold")
 is(b.text, "0:30", "a point only the game timed, with no side"); check(b.strong, "in no group: at full strength")
 bars = t:update(snap({ now = 111, stamp = 111, faction = "horde", pois = {
@@ -447,10 +447,6 @@ is(find(bars, "head:losing").text, "1", "for a Horde player the Alliance taking 
 check(find(bars, "poi:Tower").strong and not find(bars, "poi:Aid").strong, "and the strengths swap")
 bars = t:update(snap({ now = 112, stamp = 112, pois = { poi("Aid", 14), poi("Tower", 9), poi("Farm", 8) } }))
 is(ofKind(bars, "header"), 0, "no faction known: one list, no headers")
-is(find(bars, "poi:Aid").holder, "alliance", "the holder seen stays through the assault")
-t = Tracker.new({})
-bars = t:update(snap({ now = 100, stamp = 100, faction = "alliance", pois = { poi("Aid", 14) } }))
-is(find(bars, "poi:Aid").holder, nil, "first seen being captured: who held it is not known")
 
 -- the upper limit: from the latest it can have begun, in every case where the start was not seen
 t = Tracker.new({})
@@ -496,13 +492,6 @@ end
 is(ofKind(capped(14), "capture"), 0, "two slots left (16 - 14 widgets): both headers, no rows")
 is(ofKind(capped(13), "capture"), 1, "three slots left: both headers and the soonest row")
 is(ofKind(capped(12), "capture"), 2, "four slots left: both headers and two rows")
-
--- the holder's mark is never the side taking it
-t = Tracker.new({})
-t:update(snap({ now = 100, stamp = 100, pois = { poi("Aid", 15), poi("Zed", 8) } }))       -- held by the Alliance
-t:update(snap({ now = 110, stamp = 110, pois = { poi("Zed", 8) } }))                       -- out of sight
-bars = t:update(snap({ now = 150, stamp = 150, pois = { poi("Aid", 4), poi("Zed", 8) } }))  -- the Alliance taking it back
-is(find(bars, "poi:Aid").holder, nil, "after a long gap (the Horde took it unseen): no stale mark of the Alliance")
 
 -- the game's own time ran out with no icon change: the two disagree, so "?" rather than a limit of ours
 t = Tracker.new({})

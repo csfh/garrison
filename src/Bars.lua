@@ -11,14 +11,14 @@
 -- mouse. Nothing of the game's is hooked or moved: this is a frame of ours on UIParent, and it only ever reads the game
 -- (Sources.lua).
 --
--- A capture row, left to right: a thin mark in the colour of the side that held the point (when that was seen), the
--- point's own map icon (the game's icon sheet, as its map draws it), the name, the time. Behind them the fill, in the
--- capturing side's colour: solid for a time we know, at full strength when the enemy is taking it and softer when our
--- side is; striped over a dim fill when the time is only an upper limit ("≤"); dim and full for "?". A timer or a score
+-- A capture row, left to right: the point's own map icon (the game's icon sheet, as its map draws it), the name, the
+-- time. Behind them the fill, in the capturing side's colour, at full strength when the enemy is taking it and softer
+-- when our side is: how far it has got, or, when the time is only an upper limit ("≤"), the least it can have got;
+-- dim and full for "?". A timer or a score
 -- row is the same without the icon; a two-sided score has the Alliance's fill from the left edge and the Horde's from
 -- the right, each to the middle. A group's header and the NPC buff's line are words only, with no frame.
 -- The look follows Tally's: Swatch's fill, trough, bevel, gloss and glint when it is installed, plain Blizzard
--- textures until then (the client only learns of Swatch's files, and of our stripes, at a restart).
+-- textures until then (the client only learns of Swatch's files at a restart).
 
 local _, Garrison = ...
 local Bars = {}
@@ -112,15 +112,6 @@ local function buildRow(parent)
     overlay:SetBackdrop({ edgeFile = textures.border or FALLBACK_BORDER, edgeSize = textures.border and 8 or 10 })
     row.overlay = overlay
 
-    -- an upper limit's stripes: over the fill, under the gloss and the words (a texture of ours, tinted per side)
-    row.hatch = overlay:CreateTexture(nil, "BACKGROUND", nil, 0)
-    row.hatch:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
-    row.hatch:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 1, 2)
-    row.hatchLoaded = row.hatch:SetTexture(Garrison.STRIPES, "REPEAT", "REPEAT") ~= false -- (no stripes: the dim fill alone)
-    row.hatch:SetHorizTile(true)
-    row.hatch:SetVertTile(true)
-    row.hatch:Hide()
-
     row.gloss = overlay:CreateTexture(nil, "BACKGROUND", nil, 1)
     if textures.gloss then
         row.gloss:SetTexture(textures.gloss)
@@ -137,13 +128,6 @@ local function buildRow(parent)
     if textures.spark then row.spark:SetSize(5, 18) else row.spark:SetSize(12, 22) end
     row.spark:SetBlendMode("ADD")
     row.spark:Hide()
-
-    -- the side that held it: a thin mark at the left edge
-    row.holder = overlay:CreateTexture(nil, "ARTWORK", nil, 1)
-    row.holder:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
-    row.holder:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 1, 1)
-    row.holder:SetWidth(2)
-    row.holder:Hide()
 
     -- the point's map icon
     row.icon = overlay:CreateTexture(nil, "ARTWORK", nil, 3)
@@ -163,7 +147,7 @@ local function buildRow(parent)
         fs:SetShadowColor(0, 0, 0, 1)
         fs:SetShadowOffset(1, -1)
     end
-    if Garrison.offer then Garrison.offer(row) end -- (Atelier.lua: the parts, to restyle; not the icon or the stripes)
+    if Garrison.offer then Garrison.offer(row) end -- (Atelier.lua: the parts, to restyle; not the map icon)
     return row
 end
 
@@ -220,12 +204,10 @@ local function drawRow(row, bar)
     row.frame:SetHeight(kind == "note" and SMALL_HEIGHT or ROW_HEIGHT)
     row.overlay:SetBackdropBorderColor(BORDER[1], BORDER[2], BORDER[3], 0.9)
 
-    -- the map icon, and the side that held it
+    -- the map icon
     local x1, x2, y1, y2
     if kind == "capture" then x1, x2, y1, y2 = iconCoords(bar.icon) end
     if x1 then row.icon:SetTexCoord(x1, x2, y1, y2); row.icon:Show() else row.icon:Hide() end
-    local held = kind == "capture" and bar.holder and COLORS[bar.holder]
-    if held then row.holder:SetColorTexture(held[1], held[2], held[3], 1); row.holder:Show() else row.holder:Hide() end
 
     -- the words
     row.text:ClearAllPoints()
@@ -248,7 +230,7 @@ local function drawRow(row, bar)
 
     -- the fills
     row.spark:Hide()
-    row.fill:Hide(); row.right:Hide(); row.hatch:Hide()
+    row.fill:Hide(); row.right:Hide()
     if kind == "note" then return end
     local width = row.frame:GetWidth()
     local strength = kind ~= "capture" and 1 or bar.strong and 0.75 or 0.45 -- the enemy taking ours, at full strength
@@ -265,17 +247,7 @@ local function drawRow(row, bar)
     elseif bar.indeterminate then
         full(row.fill, row.frame)
         row.fill:SetStatusBarColor(c[1], c[2], c[3], 0.15); row.fill:SetValue(1); row.fill:Show()
-    elseif bar.bound and bar.fraction then
-        -- the least it can have done: a dim fill (what shows if the stripes cannot load) with the stripes over it
-        full(row.fill, row.frame)
-        row.fill:SetStatusBarColor(c[1], c[2], c[3], 0.2); row.fill:SetValue(bar.fraction); row.fill:Show()
-        local w = (width or 0) - 3
-        if w > 0 and bar.fraction > 0 then
-            row.hatch:SetWidth(math.max(1, w * bar.fraction))
-            row.hatch:SetVertexColor(c[1], c[2], c[3], bar.strong and 0.6 or 0.4)
-            row.hatch:SetShown(row.hatchLoaded)
-        end
-    elseif bar.fraction then
+    elseif bar.fraction then -- (a known time, or the least an upper limit can have done: the same plain fill)
         full(row.fill, row.frame)
         row.fill:SetStatusBarColor(c[1], c[2], c[3], strength); row.fill:SetValue(bar.fraction); row.fill:Show()
         local edge = row.fill:GetStatusBarTexture()
