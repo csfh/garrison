@@ -56,6 +56,8 @@ Offline, from the repository root, `lua5.1 tools/test_<name>.lua`:
 
 Lint: `luacheck .` from the repository root (its settings are in `.luacheckrc`).
 
-## Licence
+## License
 
-MIT, see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Christoffer Hallas.
+
+If you send a pull request or other contribution, you agree to the [CLA](CLA.md).
