@@ -1,0 +1,22 @@
+## Interface: 16001
+## Title: Garrison
+## Notes: Small status bars for the captures, timers and score of a battleground: graveyards, towers and bases being captured (grouped as losing and taking), the battle's start, the NPC buff, flag respawns and the game's own score bars. They show only inside a battleground.
+## Version: 0.7.0
+## IconTexture: Interface\AddOns\Garrison\Media\Garrison
+## AddonCompartmentFunc: Garrison_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: Garrison_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: Garrison_OnAddonCompartmentLeave
+## Dependencies: Swatch
+## SavedVariables: GarrisonDB
+## X-License: MIT
+
+Garrison.lua
+Zones.lua
+Widgets.lua
+Tracker.lua
+Style.lua
+Bars.lua
+Display.lua
+Sources.lua
+Dump.lua
+Settings.lua
